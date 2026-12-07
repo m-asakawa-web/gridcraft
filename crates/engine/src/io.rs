@@ -534,6 +534,47 @@ fn set_first_sheet_name(wb: &mut Workbook, stem: &str) {
     }
 }
 
+/// The `.xlsx` file a workbook was opened from, with the workbook as it was read from it. Saving
+/// over that file starts from these so nothing the file held is lost.
+pub struct Source {
+    pub bytes: std::sync::Arc<[u8]>,
+    pub wb: std::sync::Arc<Workbook>,
+}
+
+impl std::fmt::Debug for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Source({} bytes)", self.bytes.len())
+    }
+}
+
+/// A save that was stopped: `lost` lists what it would have lost or changed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SaveBlock {
+    pub name: String,
+    pub lost: Vec<String>,
+}
+
+/// Saves `wb` as `.xlsx` over the file `source` was read from, keeping everything the file held
+/// that was not edited. `Err` carries the message and, when the save was stopped, what it would
+/// have lost.
+pub fn save_xlsx_over(source: &Source, wb: &Workbook, path: &str, author: &str) -> std::result::Result<Vec<u8>, (EngineError, Option<Vec<String>>)> {
+    let write = |w: &Workbook| save_bytes_as(w, path, FileKind::Xlsx).map_err(|e| gridcraft_xlsx::IoError::Format(e.to_string()));
+    let stamp = gridcraft_xlsx::SaveStamp { author: author.to_string(), now: gridcraft_xlsx::SaveStamp::now_iso() };
+    match gridcraft_xlsx::save_over(&source.bytes, &source.wb, wb, &stamp, &write) {
+        Ok(saved) => Ok(saved.bytes),
+        Err(gridcraft_xlsx::SaveOverError::Blocked(lost)) => {
+            Err((EngineError::Other(gridcraft_xlsx::SaveOverError::Blocked(lost.clone()).to_string()), Some(lost)))
+        }
+        Err(e) => Err((EngineError::Other(e.to_string()), None)),
+    }
+}
+
+/// Whether saving to `path` as `.xlsx` can be made over `source`: the file is saved in the kind it
+/// was opened as.
+pub fn source_fits(source: &Source, path: &str) -> bool {
+    gridcraft_xlsx::package_kind(&source.bytes) == Some(gridcraft_xlsx::XlsxKind::from_path(path))
+}
+
 /// Encodes a workbook in the format chosen by `path`'s extension.
 pub fn save_bytes(wb: &Workbook, path: &str) -> Result<Vec<u8>> {
     // An unknown or missing extension is refused rather than written as an XLSX under that name:

@@ -20,6 +20,11 @@
 //!   `gridcraft:open` was opened and the import could not keep everything (dropped phonetic
 //!   readings, Excel extensions GridCraft does not model…). `warnings` is a list of English
 //!   sentences. GridCraft shows no message box for them in host mode; its info bar still does.
+//! - `gridcraft:saveBlocked` (to the host): `{ name, lost }` when a save was stopped because it
+//!   would have lost or changed content of the opened file that the user did not edit (`lost` is
+//!   a list of English sentences). No `gridcraft:save` follows: the host keeps the file it has.
+//!   Saving over an opened `.xlsx` writes the original file's own parts and changes only what
+//!   was edited, so this is rare; it is never replaced by a silently smaller file.
 //! - `gridcraft:dirty` whenever unsaved changes appear or go away, `gridcraft:failed` when the
 //!   app couldn't start.
 //!
@@ -117,6 +122,11 @@ impl Bridge {
     pub fn sync(&self, app: &mut SheetApp) {
         let saved = std::mem::take(&mut *self.saved.borrow_mut());
         sync_saved(&saved, app);
+        for block in app.session.take_save_blocks() {
+            if let Err(e) = self.post_save_blocked(&block.name, &block.lost) {
+                log::error!("couldn't tell the page that saving {} was stopped: {e}", block.name);
+            }
+        }
         self.host.post_dirty(app.session.documents().iter().any(|d| d.is_dirty()));
     }
 
@@ -127,6 +137,18 @@ impl Bridge {
         }
         self.save_target
             .send("warnings", &[("name", name.into()), ("warnings", list.into())])
+            .map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))
+    }
+
+    /// A save that was stopped because it would have lost content of the original file: `{ name,
+    /// lost }`, `lost` being a list of English sentences. The page must keep the file it has.
+    fn post_save_blocked(&self, name: &str, lost: &[String]) -> Result<(), String> {
+        let list = js_sys::Array::new();
+        for l in lost {
+            list.push(&JsValue::from_str(l));
+        }
+        self.save_target
+            .send("saveBlocked", &[("name", name.into()), ("lost", list.into())])
             .map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))
     }
 

@@ -233,6 +233,9 @@ pub struct DocState {
     /// The Distinct Count PivotTable value fields (sheet, pivot, value) an .xlsx save has already
     /// told the user about (#3336), so only a field not yet disclosed raises the notice again.
     pub distinct_disclosed: Vec<(usize, usize, usize)>,
+    /// The `.xlsx` file this workbook was opened from, and the workbook as it was read from it.
+    /// Saving works from these, so nothing the file held is lost (see `gridcraft_xlsx::save_over`).
+    pub source: Option<Arc<io::Source>>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -376,6 +379,7 @@ impl DocState {
             edits: None,
             go_to_recent: vec![],
             distinct_disclosed: vec![],
+            source: None,
         }
     }
     pub fn is_dirty(&self) -> bool {
@@ -527,6 +531,9 @@ pub struct Session {
     /// dry run is put back, and journaling it would evict the person's own oldest entries.
     pub(crate) journal_paused: u32,
     pub ui_requests: Vec<UiRequest>,
+    /// Saves that were stopped because they would have lost content of the original file; the
+    /// host page is told of each ([`io::SaveBlock`]), then they are taken with `take_save_blocks`.
+    pub save_blocks: Vec<io::SaveBlock>,
     /// Format painter source style (sticky when double-clicked).
     pub format_painter: Option<(Arc<Workbook>, usize, RangeRef, bool)>,
     /// Find state (last search).
@@ -1153,6 +1160,9 @@ impl Session {
         self.execute(id, params).map_err(|e| e.to_string())
     }
 
+    pub fn take_save_blocks(&mut self) -> Vec<io::SaveBlock> {
+        std::mem::take(&mut self.save_blocks)
+    }
     pub fn take_ui_requests(&mut self) -> Vec<UiRequest> {
         std::mem::take(&mut self.ui_requests)
     }

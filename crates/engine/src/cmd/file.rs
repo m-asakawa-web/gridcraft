@@ -109,6 +109,10 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     if crate::io::FileKind::from_path(&name).is_none() && gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Xlsx {
         doc.content_kind = Some(crate::io::FileKind::Xlsx);
     }
+    // Saving over this file starts from its own bytes (see `io::save_xlsx_over`).
+    if !imported && !encrypted && gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Xlsx {
+        doc.source = Some(std::sync::Arc::new(crate::io::Source { bytes: std::sync::Arc::from(bytes.as_slice()), wb: doc.wb.clone() }));
+    }
     let i = s.add_document(doc);
     // The decrypted-workbook notice is for the info bar, not a message box.
     let shown: Vec<&str> = warnings.iter().map(String::as_str).filter(|w| *w != crate::io::DECRYPTED_NOTICE).collect();
@@ -149,14 +153,26 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     if std::path::Path::new(&path).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
         return super::print::export_pdf(s, &json!({"path": path}));
     }
+    let author = s.prefs.user_name.clone();
+    let title = s.doc()?.display_title();
     let d = s.doc_mut()?;
     // Relative paths to linked workbooks are rewritten for the new folder.
     let kind = save_kind(d, &path);
     let rebased = crate::io::source_dir(&path).and_then(|f| gridcraft_xlsx::rebase_links(&d.wb, &f));
     let wb = rebased.as_ref().unwrap_or(&d.wb);
-    let bytes = match kind {
-        Some(kind) => crate::io::save_bytes_as(wb, &path, kind)?,
-        None => crate::io::save_bytes(wb, &path)?,
+    let over = d.source.clone().filter(|src| kind == Some(crate::io::FileKind::Xlsx) && crate::io::source_fits(src, &path));
+    let bytes = match (over, kind) {
+        (Some(src), _) => match crate::io::save_xlsx_over(&src, wb, &path, &author) {
+            Ok(b) => b,
+            Err((e, lost)) => {
+                if let Some(lost) = lost {
+                    s.save_blocks.push(crate::io::SaveBlock { name: title, lost });
+                }
+                return Err(e);
+            }
+        },
+        (None, Some(kind)) => crate::io::save_bytes_as(wb, &path, kind)?,
+        (None, None) => crate::io::save_bytes(wb, &path)?,
     };
     crate::io::write_file(&path, &bytes)?;
     // Only a field the user was not told about yet raises the notice: a known path is no proof,
@@ -219,10 +235,29 @@ fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     let fmt = str_param(p, "format").unwrap_or("xlsx");
+    let author = s.prefs.user_name.clone();
     let d = s.doc()?;
-    let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));
-    // The file name goes into a PivotChart's link to its PivotTable.
-    let bytes = crate::io::save_bytes(&d.wb, &name)?;
+    let title = d.display_title();
+    let name = format!("{}.{fmt}", std::path::Path::new(&title).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));
+    // The file name goes into a PivotChart's link to its PivotTable. A workbook opened from an
+    // .xlsx is saved over that file's own content (see `io::save_xlsx_over`).
+    let over = d.source.clone().filter(|src| fmt == "xlsx" && crate::io::source_fits(src, &name));
+    let bytes = match over {
+        Some(src) => {
+            let wb = d.wb.clone();
+            match crate::io::save_xlsx_over(&src, &wb, &name, &author) {
+                Ok(b) => b,
+                Err((e, lost)) => {
+                    if let Some(lost) = lost {
+                        s.save_blocks.push(crate::io::SaveBlock { name: title, lost });
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        None => crate::io::save_bytes(&d.wb, &name)?,
+    };
+    let d = s.doc()?;
     if fmt == "xlsx" && !distinct_count_fields(&d.wb).is_empty() {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }
