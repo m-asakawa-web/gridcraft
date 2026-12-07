@@ -21,7 +21,7 @@ use crate::fmla::{from_file, unwrap_google_sheets};
 use crate::package::{Rel, craft_error};
 use crate::read::Ctx;
 use crate::styles::read_color;
-use crate::tables::{col_width_to_px, paper_name, pt_to_px};
+use crate::tables::{col_width_to_px_mdw, default_col_px, paper_name, pt_to_px};
 use crate::xml::{self, El};
 
 mod parts;
@@ -297,6 +297,7 @@ fn apply_craft_sheet_part(
     for r in rels {
         rel_by_id.entry(r.id.as_str()).or_insert(r);
     }
+    let mut default_width_stated = false;
     if let Some(fmt) = &sp.features.format {
         if let Some(h) = fmt.default_row_height {
             let px = pt_to_px(h);
@@ -305,15 +306,22 @@ fn apply_craft_sheet_part(
             }
         }
         if let Some(w) = fmt.default_col_width {
-            let px = col_width_to_px(w);
+            let px = col_width_to_px_mdw(w, cx.mdw);
             if px > 0.0 {
                 sheet.default_col_width = px;
                 sheet.stored_default_col_width = stored_width(w);
+                default_width_stated = true;
             }
         } else if let Some(b) = fmt.base_col_width {
-            let px = ((f64::from(b.min(255)) * 7.0 + 5.0) / 8.0).ceil() * 8.0;
+            let px = ((f64::from(b.min(255)) * f64::from(cx.mdw) + 5.0) / 8.0).ceil() * 8.0;
             sheet.default_col_width = px as f32;
+            default_width_stated = true;
         }
+    }
+    if !default_width_stated {
+        // Excel's own default: 8 characters of the Normal font's digits plus padding (64 px for a
+        // 7 px digit, so a workbook in Calibri 11 is unchanged).
+        sheet.default_col_width = default_col_px(cx.mdw);
     }
     let cols_blocks = sp.root.children.iter().filter(|n| matches!(n, craft_xml::Node::El(e) if e.name == "cols")).count();
     if cols_blocks > 1 {
@@ -464,7 +472,7 @@ fn apply_col_entry(cx: &Ctx<'_>, c: RawCol, remaining: &mut u64, sheet: &mut She
     }
     let mut info = LineInfo::default();
     if let Some(w) = c.width {
-        let px = col_width_to_px(w);
+        let px = col_width_to_px_mdw(w, cx.mdw);
         // Excel writes customWidth for every width it stores, and bestFit as well for one that
         // AutoFit or a number format sized: only customWidth without bestFit was set by hand.
         info.custom = c.custom_width && !c.best_fit;
@@ -1283,6 +1291,7 @@ mod tests {
             sheet_exts: vec![],
             sheet_exts_dropped: vec![],
             known_function: None,
+            mdw: crate::tables::DEFAULT_MDW,
             python: Default::default(),
             chart_parts: vec![],
             cells: 0,
