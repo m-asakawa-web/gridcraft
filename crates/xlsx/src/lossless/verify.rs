@@ -456,7 +456,14 @@ pub fn read_back(saved: &Parts, f: &Parts, original: Option<(&Parts, &Changed, &
     if a.sheets.len() != b.sheets.len() {
         return vec!["the saved file has a different number of sheets".into()];
     }
-    let vf = |c: &gridcraft_model::Cell| (format!("{:?}", c.value), format!("{:?}", c.formula));
+    // A formula's cached number written with fewer digits by another program is the same result.
+    let vf = |c: &gridcraft_model::Cell| {
+        let value = match (&c.value, c.formula.is_some()) {
+            (gridcraft_core::Value::Number(n), true) => format!("Number({:.11e})", n),
+            (v, _) => format!("{v:?}"),
+        };
+        (value, format!("{:?}", c.formula))
+    };
     for (sa, sb) in a.sheets.iter().zip(b.sheets.iter()) {
         if sa.name != sb.name {
             lost.push(format!("sheet '{}' is named differently after saving", sb.name));
