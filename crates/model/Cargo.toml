@@ -22,3 +22,4 @@ gridcraft-math = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+unicode-normalization = "0.1"
