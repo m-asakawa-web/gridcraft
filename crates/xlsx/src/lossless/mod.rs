@@ -124,7 +124,13 @@ pub fn save_over(original: &[u8], base: &Workbook, current: &Workbook, stamp: &S
     } else {
         notes.push("rebuilt, not patched: the package layout is not the usual one".into());
     }
-    let parts = restore::rebuild(&o, &b, &f, ro.as_ref(), rb.as_ref(), rf.as_ref(), stamp);
+    let mut parts = restore::rebuild(&o, &b, &f, ro.as_ref(), rb.as_ref(), rf.as_ref(), stamp);
+    if let Some(rf) = &rf
+        && let Some(wb) = parts.get(&rf.workbook)
+        && let Ok(out) = with_full_calc(wb)
+    {
+        parts.set(&rf.workbook, out);
+    }
     let lost = verify::rebuilt(&o, &parts, &b, ro.as_ref(), rb.as_ref());
     let lost = if lost.is_empty() { verify::read_back(&parts, &f, None) } else { lost };
     if !lost.is_empty() {
@@ -132,6 +138,50 @@ pub fn save_over(original: &[u8], base: &Workbook, current: &Workbook, stamp: &S
     }
     let bytes = pkg::zip(&parts).map_err(Error::Write)?;
     Ok(Saved { bytes, mode: Mode::Rebuilt, notes })
+}
+
+/// The workbook part with `fullCalcOnLoad="1"` on `calcPr`, so a spreadsheet application opening
+/// the saved file recalculates every formula. Everything else of the part stays as written.
+pub(crate) fn with_full_calc(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "a workbook part that is not UTF-8".to_string())?;
+    let root = dom::parse(bytes)?;
+    if !root.prefix.is_empty() {
+        return Err("a workbook written with a namespace prefix".into());
+    }
+    let (start, end, new) = match root.child("calcPr") {
+        Some(c) => {
+            if c.attr("fullCalcOnLoad") == Some("1") || c.attr("fullCalcOnLoad") == Some("true") {
+                return Ok(bytes.to_vec());
+            }
+            let mut n = c.clone();
+            n.set_attr("fullCalcOnLoad", "1");
+            (c.span.0, c.span.1, dom::to_string(&n))
+        }
+        None => {
+            // After definedNames, before the elements the schema puts later.
+            const LATER: &[&str] = &[
+                "oleSize",
+                "customWorkbookViews",
+                "pivotCaches",
+                "smartTagPr",
+                "smartTagTypes",
+                "webPublishing",
+                "fileRecoveryPr",
+                "webPublishObjects",
+                "extLst",
+            ];
+            let at = match root.els().find(|n| LATER.contains(&n.local.as_str())) {
+                Some(n) => n.span.0,
+                None => text.rfind("</").ok_or("an odd workbook part")?,
+            };
+            let mut n = dom::Node::new(&root.ns, "", "calcPr");
+            n.set_attr("fullCalcOnLoad", "1");
+            (at, at, dom::to_string(&n))
+        }
+    };
+    let mut out = text.to_string();
+    out.replace_range(start..end, &new);
+    Ok(out.into_bytes())
 }
 
 fn same_parts(a: &Parts, b: &Parts) -> bool {
@@ -161,12 +211,10 @@ fn try_patch(o: &Parts, b: &Parts, f: &Parts, ro: &Roles, rb: &Roles, rf: &Roles
             return Err(format!("{n} changed"));
         }
     }
-    // A changed string moves no index, so a sheet's own bytes can match while its text differs.
-    if let Some(sp) = &rb.sst
-        && b.get(sp) != f.get(rf.sst.as_deref().unwrap_or(sp))
-    {
-        touched = (0..rb.sheets.len()).collect();
-    }
+    // A changed string moves no index, so a sheet's own bytes can match while its text differs. And
+    // the engine recalculates formulas the user never touched, so a cached value in the original
+    // may be stale on any sheet: every sheet is examined.
+    touched = (0..rb.sheets.len()).collect();
     let osst_root = ro.sst.as_ref().and_then(|p| pkg::node_of(o, p));
     let bsst_node = rb.sst.as_ref().and_then(|p| pkg::node_of(b, p));
     let fsst_node = rf.sst.as_ref().and_then(|p| pkg::node_of(f, p));
@@ -205,6 +253,10 @@ fn try_patch(o: &Parts, b: &Parts, f: &Parts, ro: &Roles, rb: &Roles, rf: &Roles
             && let Some(bytes) = o.get(core)
         {
             r.set(core, restore::stamp_core(bytes, stamp));
+        }
+        let wrote = changed.values().any(|c| !c.is_empty()) || ctx.osst.refs_added > 0;
+        if wrote && let Some(wb) = o.get(&ro.workbook) {
+            r.set(&ro.workbook, with_full_calc(wb)?);
         }
         Ok((r, changed))
     };

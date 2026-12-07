@@ -192,7 +192,10 @@ fn one_edited_cell_changes_only_that_cell_and_what_follows_from_it() {
         let saved = save_over(&bytes, &m0, &m1, &stamp(), &writer).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(saved.mode, SaveOverMode::Patched, "{name}: {:?}", saved.notes);
         let diff = differing(&bytes, &saved.bytes);
-        assert!(diff.iter().all(|p| p == "xl/worksheets/sheet1.xml" || p == "docProps/core.xml" || p == "xl/sharedStrings.xml"), "{name}: {diff:?}");
+        assert!(
+            diff.iter().all(|p| p == "xl/worksheets/sheet1.xml" || p == "docProps/core.xml" || p == "xl/sharedStrings.xml" || p == "xl/workbook.xml"),
+            "{name}: {diff:?}"
+        );
         let (before, after) =
             (cells_of(&parts_of(&bytes)["xl/worksheets/sheet1.xml"]), cells_of(&parts_of(&saved.bytes)["xl/worksheets/sheet1.xml"]));
         let mut changed: Vec<_> = before.keys().chain(after.keys()).filter(|k| before.get(*k) != after.get(*k)).collect();
@@ -227,10 +230,12 @@ fn an_edit_that_adds_a_string_keeps_every_original_string_and_its_readings() {
 #[test]
 fn a_date1904_workbook_keeps_its_date_system_when_saved() {
     let bytes = date_book();
-    // Cell edit: the workbook part is the original's.
+    // Cell edit: the workbook part is the original's, but for the ask to recalculate on opening.
     let (m0, m1) = edit(&bytes, |w| set_number(w, "B1", 6.0));
     let saved = save_over(&bytes, &m0, &m1, &stamp(), &writer).unwrap();
-    assert_eq!(parts_of(&saved.bytes)["xl/workbook.xml"], parts_of(&bytes)["xl/workbook.xml"]);
+    let wb = text_of(&saved.bytes, "xl/workbook.xml");
+    assert!(wb.contains("fullCalcOnLoad=\"1\"") && wb.contains("date1904"), "{wb}");
+    assert_eq!(wb.replace(" fullCalcOnLoad=\"1\"", "").replace("<calcPr/>", ""), text_of(&bytes, "xl/workbook.xml").replace("<calcPr/>", ""));
     // A change the patch cannot make (a sheet's name) rebuilds the package: the date system and
     // the other workbook flags are put back.
     let (m0, m1) = edit(&bytes, |w| Arc::make_mut(&mut w.sheets[0]).name = "Renamed".into());

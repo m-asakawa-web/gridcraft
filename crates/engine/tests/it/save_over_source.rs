@@ -89,7 +89,7 @@ fn an_edit_keeps_what_the_file_held_that_the_writer_cannot_say() {
     for (name, data) in &before {
         let now = &after.iter().find(|(n, _)| n == name).unwrap().1;
         if now != data {
-            assert!(name == "xl/worksheets/sheet1.xml" || name == "docProps/core.xml", "{name} changed");
+            assert!(name == "xl/worksheets/sheet1.xml" || name == "docProps/core.xml" || name == "xl/workbook.xml", "{name} changed");
         }
     }
     let mut again = open(&out);
@@ -129,4 +129,32 @@ fn a_save_that_cannot_keep_the_file_is_stopped_and_reported_to_the_host() {
     assert_eq!(blocks.len(), 1);
     assert_eq!(blocks[0].name, "foreign.xlsx");
     assert!(!blocks[0].lost.is_empty());
+}
+
+fn text_of(parts: &[(String, Vec<u8>)], n: &str) -> String {
+    String::from_utf8(parts.iter().find(|(p, _)| p == n).unwrap().1.clone()).unwrap()
+}
+
+#[test]
+fn an_edit_brings_the_cached_values_of_dependent_formulas_up_to_date() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "5"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "=A1*2"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "=B1+1"})).unwrap();
+    let first = saved(&mut s);
+    // Untouched: not a byte differs, and the file is not told to recalculate.
+    let mut s = open(&first);
+    let same = saved(&mut s);
+    assert_eq!(same, first);
+    // One cell edited: the formulas that depend on it show the new results in the file.
+    s.execute("cell.set", json!({"cell": "A1", "input": "7"})).unwrap();
+    let out = saved(&mut s);
+    let parts = zip_parts(&out);
+    let sheet = text_of(&parts, "xl/worksheets/sheet1.xml");
+    assert!(sheet.contains("<v>14</v>") && sheet.contains("<v>15</v>"), "{sheet}");
+    assert!(!sheet.contains("<v>10</v>") && !sheet.contains("<v>11</v>"), "{sheet}");
+    assert!(text_of(&parts, "xl/workbook.xml").contains("fullCalcOnLoad=\"1\""));
+    // The formulas themselves are still there.
+    assert!(sheet.contains("A1*2") && sheet.contains("B1+1"), "{sheet}");
 }

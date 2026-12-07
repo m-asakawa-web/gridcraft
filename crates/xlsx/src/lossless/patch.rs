@@ -185,6 +185,26 @@ fn string_form(ctx: &mut Ctx<'_>, idx: usize) -> Result<(&'static str, String), 
     }
 }
 
+/// Whether two formula cells cache the same result. Numbers compare as numbers, so `1E-3` and
+/// `0.001` are the same.
+fn cached_equal(o: &Node, f: &Node) -> bool {
+    fn kind(c: &Node) -> &str {
+        c.attr("t").unwrap_or("n")
+    }
+    if kind(o) != kind(f) {
+        return false;
+    }
+    let (ov, fv) = (o.child("v").map(Node::text).unwrap_or_default(), f.child("v").map(Node::text).unwrap_or_default());
+    if kind(o) == "n" {
+        match (ov.trim().parse::<f64>(), fv.trim().parse::<f64>()) {
+            (Ok(a), Ok(b)) => a == b || (a - b).abs() <= 1e-12 * a.abs().max(b.abs()),
+            _ => ov == fv,
+        }
+    } else {
+        ov == fv
+    }
+}
+
 fn build_cell(ctx: &mut Ctx<'_>, o: Option<(&Node, &str)>, b: Option<&Node>, f: &Node) -> Result<String, String> {
     if f.attrs.iter().any(|a| !matches!(a.local.as_str(), "r" | "s" | "t")) {
         return Err("a cell with extra properties (dynamic array, metadata)".into());
@@ -386,10 +406,17 @@ pub fn patch_sheet(ctx: &mut Ctx<'_>, o_bytes: &[u8], b_bytes: &[u8], f_bytes: &
             (None, None) => true,
             _ => false,
         };
-        if same {
+        let oc = ocells.get(&k).copied();
+        // A formula nobody edited whose cached value in the original is not what the engine now
+        // computes: the cache is stale and is brought up to date (formula and format stay).
+        let stale = same
+            && match (oc, fc) {
+                (Some(o), Some(f)) => o.child("f").is_some() && f.child("f").is_some() && !cached_equal(o, f),
+                _ => false,
+            };
+        if same && !stale {
             continue;
         }
-        let oc = ocells.get(&k).copied();
         if bc.is_some_and(|c| c.child("f").is_some()) != fc.is_some_and(|c| c.child("f").is_some()) {
             ctx.formulas_changed = true;
         }

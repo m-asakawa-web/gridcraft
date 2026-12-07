@@ -44,6 +44,23 @@ pub fn patched(o: &Parts, r: &Parts, ro: &Roles, changed: &Changed) -> Vec<Strin
             sst_same(n, ob, rb, &mut lost);
         } else if Some(n) == ro.core.as_ref() {
             core_same(ob, rb, &mut lost);
+        } else if *n == ro.workbook {
+            // Only `fullCalcOnLoad="1"` on `calcPr` may have been added.
+            let norm = |b: &[u8]| -> Option<String> {
+                let mut root = dom::parse(b).ok()?;
+                for k in root.kids.iter_mut() {
+                    if let dom::Kid::El(c) = k
+                        && c.local == "calcPr"
+                    {
+                        c.attrs.retain(|a| a.local != "fullCalcOnLoad");
+                    }
+                }
+                root.kids.retain(|k| !matches!(k, dom::Kid::El(c) if c.local == "calcPr" && c.attrs.is_empty()));
+                Some(dom::canon(&root))
+            };
+            if norm(ob) != norm(rb) {
+                lost.push(format!("the part {n} changed"));
+            }
         } else if n == "[Content_Types].xml" || Some(n.as_str()) == Some(pkg::rels_name(&ro.workbook).as_str()) {
             if ro.calc_chain.is_none() {
                 lost.push(format!("{n} changed"));
@@ -453,13 +470,7 @@ pub fn read_back(saved: &Parts, f: &Parts, original: Option<(&Parts, &Changed, &
             match ca.get(k) {
                 None => lost.push(format!("sheet '{}': cell {at} is missing after saving", sb.name)),
                 Some(cell_a) => {
-                    // A formula cell nobody edited keeps the value the file cached; the engine may
-                    // have recalculated it since (volatile functions), and the formula is what counts.
-                    let cache_only = original.is_some()
-                        && cell_a.formula.is_some()
-                        && !changed_cells.contains(&(sa.name.clone(), k.row, k.col))
-                        && format!("{:?}", cell_a.formula) == format!("{:?}", cell_b.formula);
-                    if !cache_only && vf(cell_a) != vf(cell_b) {
+                    if vf(cell_a) != vf(cell_b) {
                         lost.push(format!("sheet '{}': cell {at} reads differently after saving", sb.name));
                     } else if original.is_none() {
                         if format!("{:?}", a.styles.get(cell_a.style)) != format!("{:?}", b.styles.get(cell_b.style)) {
