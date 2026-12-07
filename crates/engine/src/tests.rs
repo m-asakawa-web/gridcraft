@@ -4416,6 +4416,15 @@ fn ink_strokes_and_ink_to_shape() {
 }
 
 #[test]
+fn quiet_warnings_keep_the_open_warnings_out_of_a_message_box() {
+    let bytes = ods_fixture();
+    let mut s = s();
+    let r = s.execute("file.open", json!({"name": "source.ods", "base64": crate::io::base64_encode(&bytes), "quietWarnings": true})).unwrap();
+    assert!(!r["warnings"].as_array().unwrap().is_empty());
+    assert!(!s.take_ui_requests().iter().any(|r| matches!(r, crate::UiRequest::Message(_))));
+}
+
+#[test]
 fn xlsb_import_keeps_cached_values_and_reports_limits() {
     let bytes = xlsb_fixture();
     assert_eq!(gridcraft_xlsx::sniff(&bytes), gridcraft_xlsx::Format::Xlsb);

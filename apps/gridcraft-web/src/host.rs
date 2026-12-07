@@ -16,6 +16,10 @@
 //!   would otherwise download. With `export: false`, the host stores the XLSX workbook; with
 //!   `export: true`, it stores a separate file (such as a PDF) without replacing the workbook.
 //!   `saveAs` remains `false`; it does not distinguish Save from Save As here.
+//! - `gridcraft:warnings` (to the host): `{ name, warnings }` after a file the host sent with
+//!   `gridcraft:open` was opened and the import could not keep everything (dropped phonetic
+//!   readings, Excel extensions GridCraft does not model…). `warnings` is a list of English
+//!   sentences. GridCraft shows no message box for them in host mode; its info bar still does.
 //! - `gridcraft:dirty` whenever unsaved changes appear or go away, `gridcraft:failed` when the
 //!   app couldn't start.
 //!
@@ -81,6 +85,14 @@ impl Bridge {
                 log::error!("couldn't hand {name} to the page: {e}");
             }
         }));
+        let bridge = self.clone();
+        services.open_warnings = Some(Box::new(move |name: &str, warnings: &[String]| {
+            if !warnings.is_empty()
+                && let Err(e) = bridge.post_warnings(name, warnings)
+            {
+                log::error!("couldn't tell the page what {name} lost: {e}");
+            }
+        }));
     }
 
     /// `?author=`: the host's name for the user signs new notes and comments.
@@ -108,6 +120,16 @@ impl Bridge {
         self.host.post_dirty(app.session.documents().iter().any(|d| d.is_dirty()));
     }
 
+    fn post_warnings(&self, name: &str, warnings: &[String]) -> Result<(), String> {
+        let list = js_sys::Array::new();
+        for w in warnings {
+            list.push(&JsValue::from_str(w));
+        }
+        self.save_target
+            .send("warnings", &[("name", name.into()), ("warnings", list.into())])
+            .map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))
+    }
+
     fn post_save(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
         let name = file_name(Some(path), "document");
         self.save_target.post(SaveMessage::new(&name, bytes)).map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))?;
@@ -132,6 +154,27 @@ enum SaveTarget {
 }
 
 impl SaveTarget {
+    /// A message of this app (`gridcraft:<kind>`) with plain fields, nothing transferred.
+    fn send(&self, kind: &str, fields: &[(&str, JsValue)]) -> Result<(), JsValue> {
+        let kind = format!("{APP}:{kind}");
+        let payload = js_sys::Object::new();
+        for (key, value) in fields {
+            js_sys::Reflect::set(&payload, &JsValue::from_str(key), value)?;
+        }
+        match self {
+            Self::Parent { parent, origin } => {
+                js_sys::Reflect::set(&payload, &JsValue::from_str("type"), &JsValue::from_str(&kind))?;
+                parent.post_message(&payload, origin)
+            }
+            Self::Page(canvas) => {
+                let init = web_sys::CustomEventInit::new();
+                init.set_detail(&payload.into());
+                let event = web_sys::CustomEvent::new_with_event_init_dict(&kind, &init)?;
+                canvas.dispatch_event(&event).map(|_| ())
+            }
+        }
+    }
+
     fn post(&self, save: SaveMessage<'_>) -> Result<(), JsValue> {
         let buffer = js_sys::Uint8Array::from(save.bytes).buffer();
         let kind = message_type(APP, Outgoing::Save.kind());

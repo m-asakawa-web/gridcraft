@@ -88,11 +88,17 @@ impl SheetApp {
             .unwrap_or_default();
         for (name, bytes) in arrived {
             let b64 = gridcraft_engine::io::base64_encode(&bytes);
-            match self.run("file.open", json!({"name": &name, "base64": &b64})) {
+            let quiet = self.services.open_warnings.is_some();
+            match self.run("file.open", json!({"name": &name, "base64": &b64, "quietWarnings": quiet})) {
                 // A file picked from File › Open (web) arrives here: show it, not the Backstage.
                 Ok(r) => {
                     self.backstage = None;
                     self.show_open_warnings(&r);
+                    if let Some(sink) = &self.services.open_warnings {
+                        let list: Vec<String> =
+                            r.get("warnings").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).map(str::to_string).collect();
+                        sink(&name, &list);
+                    }
                 }
                 Err(e) if e.contains(gridcraft_engine::io::PASSWORD_REQUIRED) => {
                     self.backstage = None;

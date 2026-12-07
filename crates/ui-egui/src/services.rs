@@ -5,6 +5,7 @@ type OpenUrl = Box<dyn Fn(&str)>;
 type CopyHtml = Box<dyn FnMut(&str, &str) -> Result<(), String>>;
 type Download = Box<dyn Fn(&str, &[u8])>;
 type PrintPdf = Box<dyn Fn(&[u8])>;
+type OpenWarnings = Box<dyn Fn(&str, &[String])>;
 
 /// Host services the platform shell provides (file pickers, opening URLs).
 #[derive(Default)]
@@ -44,6 +45,10 @@ pub struct Services {
     /// Web: hand PDF bytes to the browser's print flow directly (no download,
     /// no intermediate file) — opens the system print dialog on that PDF.
     pub print: Option<PrintPdf>,
+    /// Web, embedded in a host page: receives the name and the warnings of a file opened from the
+    /// inbox (what the import could not keep). When set, those warnings are not also shown in a
+    /// message box; the info bar still shows them.
+    pub open_warnings: Option<OpenWarnings>,
 }
 
 /// Shared queue of files read asynchronously (browser file picker, drag and drop).

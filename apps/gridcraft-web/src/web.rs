@@ -62,6 +62,10 @@ pub fn start() {
                     let mut services = services(inbox.clone(), cc.egui_ctx.clone());
                     if let Some(bridge) = &app_bridge {
                         bridge.connect(&mut services, inbox.clone(), cc.egui_ctx.clone());
+                    } else if query_param("chrome").is_some() {
+                        // Embedded without a bridge: no message box for what an import dropped either
+                        // (the info bar still shows it).
+                        services.open_warnings = Some(Box::new(|name, warnings| log::warn!("{name}: {}", warnings.join("; "))));
                     }
                     let mut app = SheetApp::new(session, services);
                     app.ui.system_theme = true;
