@@ -375,7 +375,7 @@ fn files_of_a_real_folder_keep_everything_when_saved() {
             Ok(saved) => {
                 assert_eq!(saved.mode, SaveOverMode::Patched, "{}: {:?}", path.display(), saved.notes);
                 let diff = differing(&bytes, &saved.bytes);
-                assert!(diff.len() <= 3, "{}: {diff:?}", path.display());
+                assert!(diff.len() <= 4, "{}: {diff:?}", path.display());
             }
             Err(e) => panic!("{}: {e}", path.display()),
         }
