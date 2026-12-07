@@ -49,7 +49,8 @@ impl FontClass {
 /// `patterns` are matched against [`normalize`]d names: a pattern is a prefix, or a substring when
 /// it starts with `*`. Patterns are normalized when the table is built, so rules may be written in
 /// any spelling. `canon` identifies the *real* font a rule stands for, so a font the host supplies
-/// under `MS PGothic` is recognised as the real `ＭＳ Ｐゴシック` and beats the substitute.
+/// under `MS PGothic` is recognised as the real `ＭＳ Ｐゴシック` and beats the substitute; empty,
+/// the matched name is its own identity (for catch-all rules).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FontRule {
     pub canon: String,
@@ -107,9 +108,10 @@ const BUILTIN: &[(&str, &[&str], &str, FontClass)] = &[
     ("biz-ud-gothic", &["BIZ UDゴシック", "BIZ UDGothic"], "BIZ UDGothic", FontClass::Gothic),
     ("biz-udp-mincho", &["BIZ UDP明朝", "BIZ UDPMincho"], "BIZ UDPMincho", FontClass::Mincho),
     ("biz-ud-mincho", &["BIZ UD明朝", "BIZ UDMincho"], "BIZ UDMincho", FontClass::Mincho),
-    // Any other Japanese-named face: by its generic word.
-    ("generic-mincho", &["*明朝", "*mincho"], "BIZ UDPMincho", FontClass::Mincho),
-    ("generic-gothic", &["*ゴシック", "*gothic"], "BIZ UDPGothic", FontClass::Gothic),
+    // Any other Japanese-named face: by its generic word. An empty `canon` means the font is its
+    // own identity (two different mincho fonts are not the same font).
+    ("", &["*明朝", "*mincho"], "BIZ UDPMincho", FontClass::Mincho),
+    ("", &["*ゴシック", "*gothic"], "BIZ UDPGothic", FontClass::Gothic),
 ];
 
 /// The built-in substitution table.
@@ -185,7 +187,11 @@ impl FontTable {
     /// The first rule for `name`, or `None` for a name no rule knows (Calibri, Arial…).
     pub fn resolve(&self, name: &str) -> Option<Resolved> {
         let norm = normalize(name);
-        self.rules.iter().find(|r| r.matches(&norm)).map(|r| Resolved { canon: r.canon.clone(), to: r.to.clone(), class: r.class })
+        self.rules.iter().find(|r| r.matches(&norm)).map(|r| Resolved {
+            canon: if r.canon.is_empty() { norm.clone() } else { r.canon.clone() },
+            to: r.to.clone(),
+            class: r.class,
+        })
     }
 
     /// The identity of `name` for matching a supplied font to it: the rule's `canon` when a rule
@@ -203,7 +209,8 @@ impl FontTable {
 /// The kind of face a name suggests when no rule knows it: serif and mincho names are
 /// [`FontClass::Mincho`], monospace ones [`FontClass::Mono`], the rest [`FontClass::Gothic`].
 pub fn classify_by_name(name: &str) -> FontClass {
-    let lower = normalize(name);
+    // Cell painting asks for every cell: an ASCII name needs no Unicode folding.
+    let lower = if name.is_ascii() { name.to_ascii_lowercase() } else { normalize(name) };
     if lower.contains("courier") || lower.contains("mono") || lower.contains("consolas") {
         FontClass::Mono
     } else if lower.contains("明朝")
@@ -275,6 +282,9 @@ mod tests {
         assert_eq!(t.canon("ＭＳ ゴシック"), "ms-gothic");
         assert_ne!(t.canon("ＭＳ ゴシック"), t.canon("ＭＳ Ｐゴシック"));
         assert_eq!(t.canon("Calibri"), "calibri");
+        // A catch-all rule picks the substitute but keeps each font its own identity.
+        assert_eq!(t.canon("Foo Gothic"), "foogothic");
+        assert_ne!(t.canon("Foo Gothic"), t.canon("Bar Gothic"));
     }
 
     #[test]

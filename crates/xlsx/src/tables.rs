@@ -364,6 +364,7 @@ pub fn px_to_col_width_mdw(px: f32, mdw: u32) -> f64 {
 }
 
 /// [`px_to_col_width_mdw`] for the default digit width (7 px).
+#[cfg(test)]
 pub fn px_to_col_width(px: f32) -> f64 {
     px_to_col_width_mdw(px, DEFAULT_MDW)
 }
