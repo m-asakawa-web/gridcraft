@@ -21,6 +21,7 @@ mod drawing;
 mod extlist;
 mod feature_bags;
 mod fmla;
+mod lossless;
 mod ods;
 mod omml;
 mod package;
@@ -302,3 +303,5 @@ pub fn sniff(bytes: &[u8]) -> Format {
     }
     Format::Csv
 }
+
+pub use lossless::{Error as SaveOverError, Mode as SaveOverMode, Saved as SavedOver, Stamp as SaveStamp, package_kind, save_over};
