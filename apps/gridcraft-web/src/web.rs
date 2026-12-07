@@ -69,6 +69,10 @@ pub fn start() {
                     }
                     let mut app = SheetApp::new(session, services);
                     app.ui.system_theme = true;
+                    // `?readonly=1`: view only. The sheet shows with no ribbon, title bar or File tab;
+                    // it can be scrolled, zoomed, switched between sheets, selected and copied from,
+                    // and the engine refuses every other command, saving included.
+                    app.session.view_only = matches!(query_param("readonly").as_deref(), Some("1" | "true"));
                     // `?chrome=none|notitlebar|nofiletab`: a host that embeds the sheet in its own window and owns the files
                     // can leave the title bar and/or the File tab undrawn (`Chrome`, #1877). An unknown value keeps
                     // everything, as the default does.

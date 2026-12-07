@@ -547,6 +547,9 @@ pub struct Session {
     /// Macros the person allowed to run in this session: (document uid, the macro's content as
     /// canonical JSON, from [`macros::fingerprint`]).
     pub macro_approvals: std::collections::HashSet<(u64, String)>,
+    /// View-only mode (a host embedding the sheet to show a workbook): only commands that look,
+    /// move around or copy run; see [`view_only_allows`].
+    pub view_only: bool,
     /// The macro being debugged, between debugger actions.
     pub macro_debug: Option<macros::debug::Debugger>,
     /// Where the macro recorder started (beside `recorder`, its buffer).
@@ -728,6 +731,9 @@ impl Session {
             macros::debug::drop_if_ended(self);
         }
         let query = !spec.journal && !spec.undoable;
+        if self.view_only && !view_only_allows(id, query) {
+            return Err(EngineError::Disabled(id.to_string(), VIEW_ONLY.into()));
+        }
         // While a macro is being debugged its undo group is open, and its workbook is locked:
         // between steps only the debugger, queries and commands that look around run there
         // (`macros::debug::LOOKS_AROUND`). Anything else waits, undoable or not (saving, view
@@ -1171,6 +1177,34 @@ impl Session {
         }
         r
     }
+}
+
+/// Why a command is refused in view-only mode.
+pub const VIEW_ONLY: &str = "this workbook is open view-only";
+
+/// Whether a command runs in view-only mode: queries (which change nothing), moving the selection,
+/// copying, finding, switching sheets and windows, zooming, and opening a file. Saving and
+/// exporting are refused even where they are queries.
+pub fn view_only_allows(id: &str, query: bool) -> bool {
+    const NOT_QUERIES: &[&str] = &["file.save", "file.saveAs", "file.saveBytes", "file.export", "file.print"];
+    const OTHERS: &[&str] = &[
+        "edit.copy",
+        "edit.selectAll",
+        "edit.goTo",
+        "edit.find",
+        "file.open",
+        "sheet.activate",
+        "sheet.next",
+        "sheet.previous",
+        "window.activate",
+        "view.zoom",
+        "view.zoom100",
+        "view.zoomToSelection",
+    ];
+    if NOT_QUERIES.contains(&id) || id.starts_with("file.save") {
+        return false;
+    }
+    query || id.starts_with("selection.") || OTHERS.contains(&id)
 }
 
 /// Convenience: the active workbook's active sheet.

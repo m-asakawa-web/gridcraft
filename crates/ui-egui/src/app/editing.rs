@@ -14,6 +14,11 @@ impl SheetApp {
         if from_formula_bar && formula_bar::active_spill_anchor(self).is_some() {
             return;
         }
+        // A view-only workbook has no cell editor, whether the person types, presses F2 or clicks
+        // the formula bar.
+        if self.session.view_only {
+            return;
+        }
         if let Err(e) = self.commit_text_box_edit() {
             self.message = Some(("Text Box".into(), clean_error(&e)));
             return;

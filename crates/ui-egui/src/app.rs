@@ -240,14 +240,21 @@ impl SheetApp {
         if self.backstage.is_none() || self.keytips.prefix().is_some() {
             self.ribbon_keys(&ctx);
         }
-        if self.chrome.title_bar {
+        // View-only: the host shows the workbook, so there is no title bar, File tab or ribbon.
+        let view_only = self.session.view_only;
+        if view_only {
+            self.backstage = None;
+        }
+        if self.chrome.title_bar && !view_only {
             ribbon::title_bar(self, ui);
         }
         if self.backstage.is_some() {
             // File tab: the Backstage view replaces everything below the title bar.
             backstage::show(self, ui);
         } else {
-            ribbon::show(self, ui);
+            if !view_only {
+                ribbon::show(self, ui);
+            }
             widgets::notice_bar(self, ui);
             // Python mode edits only in the formula bar: it shows while a Python edit is open,
             // also when the preference hides it.

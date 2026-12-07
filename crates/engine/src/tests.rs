@@ -8773,3 +8773,34 @@ fn a_refused_cut_paste_leaves_the_cut_to_paste_plainly() {
     s.execute("edit.paste", json!({})).unwrap();
     assert_eq!((v(&s, "E1"), v(&s, "C3"), v(&s, "D3")), (Value::Empty, Value::Number(1.0), Value::Number(2.0)));
 }
+
+#[test]
+fn view_only_runs_only_what_looks_moves_or_copies() {
+    let mut s = s();
+    s.run("cell.set", json!({"cell": "A1", "input": "7"})).unwrap();
+    s.view_only = true;
+    for (id, params) in [
+        ("selection.set", json!({"range": "A1"})),
+        ("edit.copy", json!({"range": "A1"})),
+        ("view.zoom", json!({"percent": 150})),
+        ("sheet.next", json!({})),
+        ("selection.stats", json!({})),
+    ] {
+        assert!(s.run(id, params).is_ok(), "{id} should run in view-only mode");
+    }
+    for (id, params) in [
+        ("cell.set", json!({"cell": "A1", "input": "8"})),
+        ("edit.cut", json!({"range": "A1"})),
+        ("edit.clearContents", json!({"range": "A1"})),
+        ("format.bold", json!({})),
+        ("sheet.add", json!({})),
+        ("file.saveBytes", json!({})),
+        ("file.save", json!({})),
+    ] {
+        let e = s.run(id, params).unwrap_err();
+        assert!(e.contains(crate::VIEW_ONLY) || e.contains("unknown command"), "{id}: {e}");
+    }
+    assert_eq!(v(&s, "A1"), Value::Number(7.0));
+    s.view_only = false;
+    assert!(s.run("cell.set", json!({"cell": "A1", "input": "8"})).is_ok());
+}
