@@ -580,7 +580,9 @@ fn assert_sheet_cells_and_settings(wb: &Workbook, back: &Workbook, a: &Sheet, b:
     }
     // Spilled cells are written as cached values and dropped again on read.
     assert!(b.cell(at("H2")).is_none());
-    assert_eq!(b.cols, a.cols);
+    // The width a file stored (`stored_width`) is not part of the layout compared here.
+    let layout = |m: &BTreeMap<u32, LineInfo>| m.iter().map(|(k, i)| (*k, LineInfo { stored_width: None, ..*i })).collect::<BTreeMap<_, _>>();
+    assert_eq!(layout(&b.cols), layout(&a.cols));
     assert_eq!(b.rows, a.rows);
     assert_eq!(b.default_row_height, a.default_row_height);
     assert_eq!(b.default_col_width, a.default_col_width);
@@ -997,7 +999,7 @@ fn vba_project_roundtrip() {
 fn vba_project_read_from_foreign_file() {
     // An .xlsm built by another producer is captured on read (not dropped with a plain warning).
     let vba: &[u8] = b"PK\x03\x04-not-really-but-opaque-bytes";
-    let bytes = super::minimal(
+    let bytes = crate::tests::minimal(
         "<sheetData/>",
         &[("xl/vbaProject.bin", "ignored-as-text")],
         r#"<Relationship Id="rId9" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/>"#,
@@ -1104,7 +1106,7 @@ const X14_CF_SHEET: &str = r#"<sheetData/>
 /// settings are skipped with a warning); x14 icon sets are skipped with a warning.
 #[test]
 fn x14_conditional_formats_are_read() {
-    let (wb, rep) = read_xlsx(&super::minimal(X14_CF_SHEET, &[], "", "")).unwrap();
+    let (wb, rep) = read_xlsx(&crate::tests::minimal(X14_CF_SHEET, &[], "", "")).unwrap();
     let mut cfs = wb.sheet(0).unwrap().cond_formats.clone();
     cfs.sort_by_key(|cf| cf.priority);
     assert_eq!(cfs.iter().map(|cf| cf.priority).collect::<Vec<_>>(), [1, 2, 3], "{cfs:?}");
@@ -1258,7 +1260,7 @@ fn legacy_and_dynamic_formulas_keep_their_kind() {
       <row r="2"><c r="A2"><v>2</v></c><c r="B2"><f>TANH(A1:A3)+A1:A3</f><v>4</v></c><c r="C2" cm="1"><f t="array" ref="C2:C4">TANH(A1:A3)</f><v>0.76</v></c><c r="D2"><f t="array" ref="D2:D4">TANH(A1:A3)</f><v>0.76</v></c></row>
       <row r="3"><c r="A3"><v>3</v></c><c r="B3"><f>SUM(A1:A3)</f><v>6</v></c></row>
     </sheetData>"#;
-    let (wb, _) = read_xlsx(&super::minimal(body, &[], "", "")).unwrap();
+    let (wb, _) = read_xlsx(&crate::tests::minimal(body, &[], "", "")).unwrap();
     let text = |wb: &Workbook, a: &str| wb.sheet(0).unwrap().cell(at(a)).and_then(|c| c.formula.as_ref()).map(|f| (f.text.clone(), f.array)).unwrap();
     assert_eq!(text(&wb, "B2"), ("TANH(@A1:A3)+@A1:A3".to_string(), None));
     let bytes = write_xlsx(&wb).unwrap();
@@ -1317,7 +1319,7 @@ fn long_and_deeply_nested_legacy_formulas_never_gain_single() {
     let part = format!("Data!$A$1:$A$3+{}", vec!["Data!$B$1"; 599].join("+"));
     let defs: String = (1..=30).map(|i| format!(r#"<definedName name="Part_{i}">{part}</definedName>"#)).collect();
     let names = format!(r#"<definedNames><definedName name="Big">{big}</definedName>{defs}</definedNames>"#);
-    let (wb, _) = read_xlsx(&super::minimal(&body, &[], "", &names)).unwrap();
+    let (wb, _) = read_xlsx(&crate::tests::minimal(&body, &[], "", &names)).unwrap();
     let text = |wb: &Workbook, a: &str| wb.sheet(0).unwrap().cell(at(a)).and_then(|c| c.formula.as_ref()).map(|f| f.text.clone()).unwrap();
     assert_eq!(text(&wb, "D2"), chain);
     assert_eq!(text(&wb, "D3"), format!("@A1:A3+{chain}"));
@@ -1384,7 +1386,7 @@ fn legacy_unions_in_parentheses_and_names_with_if_save_as_read() {
       <row r="4"><c r="E4"><f>({1,2}+1)</f></c><c r="F4"><f>{1,2}+1</f></c><c r="G4"><f>(((MYUDF(A1)*2)))</f></c></row>
     </sheetData>"#;
     let names = r#"<definedNames><definedName name="Flag">IF(Data!$A$1:$A$3&gt;1,1,0)</definedName></definedNames>"#;
-    let (wb, _) = read_xlsx(&super::minimal(body, &[], "", names)).unwrap();
+    let (wb, _) = read_xlsx(&crate::tests::minimal(body, &[], "", names)).unwrap();
     let text = |a: &str| wb.sheet(0).unwrap().cell(at(a)).and_then(|c| c.formula.as_ref()).map(|f| f.text.clone()).unwrap();
     let bytes = write_xlsx(&wb).unwrap();
     let cases = [
@@ -1416,7 +1418,7 @@ fn implied_intersection_made_redundant_by_an_edit_saves_legacy() {
       <row r="5"><c r="B5"><f>SQRT(A1:A3)</f></c><c r="C5"><f>SQRT(Rng)</f></c></row>
     </sheetData>"#;
     let names = r#"<definedNames><definedName name="Rng">Data!$A$1:$A$3</definedName></definedNames>"#;
-    let (mut wb, _) = read_xlsx(&super::minimal(body, &[], "", names)).unwrap();
+    let (mut wb, _) = read_xlsx(&crate::tests::minimal(body, &[], "", names)).unwrap();
     let text = |wb: &Workbook, a: &str| wb.sheet(0).unwrap().cell(at(a)).and_then(|c| c.formula.as_ref()).map(|f| f.text.clone()).unwrap();
     assert_eq!(text(&wb, "B5"), "SQRT(@A1:A3)");
     assert_eq!(text(&wb, "C5"), "SQRT(@Rng)");
@@ -1445,7 +1447,7 @@ fn single_in_a_legacy_formula_saves_as_read() {
       <row r="102"><c r="F102"><f>(F25, _xlfn.SINGLE(F26))</f></c></row>
     </sheetData>"#;
     let names = r#"<definedNames><definedName name="RelativeRow">Data!$H1</definedName></definedNames>"#;
-    let (mut wb, _) = read_xlsx(&super::minimal(body, &[], "", names)).unwrap();
+    let (mut wb, _) = read_xlsx(&crate::tests::minimal(body, &[], "", names)).unwrap();
     let text = |wb: &Workbook, a: &str| wb.sheet(0).unwrap().cell(at(a)).and_then(|c| c.formula.as_ref()).map(|f| f.text.clone()).unwrap();
     let shown = [
         ("O6", "@SUM(F5#)"),
@@ -1801,8 +1803,12 @@ fn default_font_survives_a_round_trip() {
         (val("sz"), val("name"), val("family"), val("scheme"))
     };
 
-    let file =
-        super::minimal(body, &[("xl/styles.xml", &styles(r#"<sz val="10"/><color theme="1"/><name val="Arial"/><family val="2"/>"#))], rels, "");
+    let file = crate::tests::minimal(
+        body,
+        &[("xl/styles.xml", &styles(r#"<sz val="10"/><color theme="1"/><name val="Arial"/><family val="2"/>"#))],
+        rels,
+        "",
+    );
     let (wb, _) = read_xlsx(&file).unwrap();
     let saved = write_xlsx(&wb).unwrap();
     assert_eq!(font0(&saved), (Some("10".into()), Some("Arial".into()), Some("2".into()), None));
@@ -1815,7 +1821,7 @@ fn default_font_survives_a_round_trip() {
     assert!(b1.bold && b1.size == 14.0, "an explicit font is still its own: {b1:?}");
 
     // Excel's own Normal font follows the theme's body font; the scheme link survives too.
-    let file = super::minimal(
+    let file = crate::tests::minimal(
         body,
         &[("xl/styles.xml", &styles(r#"<name val="Calibri"/><family val="2"/><color theme="1"/><sz val="12"/><scheme val="minor"/>"#))],
         rels,
@@ -1836,7 +1842,7 @@ fn minor_scheme_survives_on_every_font() {
         <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#;
     let rels = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
     let body = r#"<sheetData><row r="1"><c r="A1" s="1"><v>1</v></c><c r="B1" s="2"><v>2</v></c></row></sheetData>"#;
-    let file = super::minimal(body, &[("xl/styles.xml", styles)], rels, "");
+    let file = crate::tests::minimal(body, &[("xl/styles.xml", styles)], rels, "");
     let saved = write_xlsx(&read_xlsx(&file).unwrap().0).unwrap();
     let mut pkg = Package::open(&saved).unwrap();
     let st = pkg.read_xml("xl/styles.xml").unwrap().unwrap();
@@ -1856,7 +1862,7 @@ fn one_font_workbook(font: &str) -> Vec<u8> {
         r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font>{font}</font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#
     );
     let rels = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
-    super::minimal("<sheetData/>", &[("xl/styles.xml", &styles)], rels, "")
+    crate::tests::minimal("<sheetData/>", &[("xl/styles.xml", &styles)], rels, "")
 }
 
 #[test]
@@ -2134,7 +2140,7 @@ fn workbook_view_settings_survive_a_round_trip() {
     // #3057: a workbook Excel saved with the sheet tabs and both scroll bars hidden
     // (and a non-default tab split) must open with those settings in the model and
     // save with them still in the file.
-    let bytes = super::minimal(
+    let bytes = crate::tests::minimal(
         "",
         &[],
         "",
@@ -2250,7 +2256,7 @@ fn workbook_view_selects_first_visible_window_consistently() {
 
 #[test]
 fn workbook_view_without_a_window_uses_defaults() {
-    for bytes in [super::minimal("", &[], "", ""), workbook_with_window_views("")] {
+    for bytes in [crate::tests::minimal("", &[], "", ""), workbook_with_window_views("")] {
         let (wb, _) = read_xlsx(&bytes).unwrap();
         assert_eq!(wb.active_sheet(), 0);
         assert_eq!(wb.view, WorkbookView::default());
@@ -2325,7 +2331,7 @@ fn generated_rule_formulas_use_the_top_left_cell_of_every_area() {
 fn r1c1_reference_style_is_kept() {
     // #2809: `<calcPr refMode="R1C1"/>` was dropped on open, so a workbook saved by Excel in R1C1
     // style came back in A1 style.
-    let bytes = super::minimal("<sheetData/>", &[], "", r#"<calcPr calcId="191029" refMode="R1C1"/>"#);
+    let bytes = crate::tests::minimal("<sheetData/>", &[], "", r#"<calcPr calcId="191029" refMode="R1C1"/>"#);
     let (wb, _) = read_xlsx(&bytes).unwrap();
     assert!(wb.calc.r1c1);
     let saved = write_xlsx(&wb).unwrap();
@@ -2343,7 +2349,7 @@ fn r1c1_reference_style_is_kept() {
 fn remove_personal_information_is_kept_and_honoured() {
     // #3089: `<workbookPr filterPrivacy="1"/>` was dropped, so a workbook cleaned of personal
     // information came back with it switched off, and GridCraft wrote the author and company back.
-    let bytes = super::minimal("<sheetData/>", &[], "", r#"<workbookPr filterPrivacy="1"/>"#);
+    let bytes = crate::tests::minimal("<sheetData/>", &[], "", r#"<workbookPr filterPrivacy="1"/>"#);
     let (mut wb, _) = read_xlsx(&bytes).unwrap();
     assert!(wb.remove_personal_info);
     wb.props.author = "Jane Example".into();
@@ -2619,4 +2625,26 @@ fn issue_778_full_workbook_import_save_reopen_roundtrip() {
     assert!(out_ext_rels.contains("file:///C:/never/opened/Book2.xlsx") && out_ext_rels.contains("TargetMode=\"External\""), "{out_ext_rels}");
     let out_chart = read_part("xl/charts/chart1.xml");
     assert!(out_chart.contains("<c:numCache>") && out_chart.contains("<c:v>42.5</c:v>"), "{out_chart}");
+}
+
+/// Column widths are stored to 1/256 of a character but the model holds whole pixels: a save
+/// writes the number the file had while the column is as wide as the file made it, and the
+/// pixel width's own number once it was changed.
+#[test]
+fn column_widths_keep_the_files_own_number() {
+    let body = r#"<sheetFormatPr defaultColWidth="8.6796875" defaultRowHeight="15"/><cols><col min="1" max="1" width="6.625" customWidth="1"/><col min="2" max="3" width="22" customWidth="1"/></cols><sheetData/>"#;
+    let (mut wb, _) = read_xlsx(&crate::tests::minimal(body, &[], "", "")).unwrap();
+    let written = |wb: &Workbook| {
+        let bytes = write_xlsx(wb).unwrap();
+        let mut pkg = Package::open(&bytes).unwrap();
+        String::from_utf8(pkg.read("xl/worksheets/sheet1.xml").unwrap().unwrap()).unwrap()
+    };
+    let xml = written(&wb);
+    assert!(xml.contains(r#"width="6.625""#), "{xml}");
+    assert!(xml.contains(r#"defaultColWidth="8.6796875""#), "{xml}");
+    assert!(xml.contains(r#"min="2" max="3" width="22""#), "{xml}");
+    // Widened: no longer the file's number.
+    wb.sheet_mut(0).unwrap().cols.entry(0).or_default().size = Some(100.0);
+    let xml = written(&wb);
+    assert!(!xml.contains(r#"width="6.625""#), "{xml}");
 }

@@ -270,6 +270,11 @@ pub struct LineInfo {
     /// without it widen when a number format makes their numbers wider (`home.increaseDecimal`…).
     #[serde(default)]
     pub custom: bool,
+    /// A column's width as the file stored it, in 1/256 of a character. `size` keeps whole pixels,
+    /// so this is what lets a save write the file's own number back while `size` is still the
+    /// pixel width it gives; `None` for a width set here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_width: Option<u32>,
 }
 
 #[cfg(test)]

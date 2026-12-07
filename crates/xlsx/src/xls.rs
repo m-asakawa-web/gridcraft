@@ -278,6 +278,7 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], unparsed: &mut bool) -> Sheet {
             outline: c.outline,
             collapsed: c.collapsed,
             style: c.format.map(|f| style(Some(f))).filter(|&id| id != StyleId::DEFAULT),
+            stored_width: (c.custom_width || px != sheet.default_col_width).then_some(u32::from(c.width)),
         };
         if info != LineInfo::default() {
             sheet.cols.insert(u32::from(col), info);
@@ -292,6 +293,7 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], unparsed: &mut bool) -> Sheet {
             outline: row.outline,
             collapsed: row.collapsed,
             style: row.format.map(|f| style(Some(f))).filter(|&id| id != StyleId::DEFAULT),
+            stored_width: None,
         };
         if info != LineInfo::default() {
             sheet.rows.insert(r, info);

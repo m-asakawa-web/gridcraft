@@ -308,6 +308,7 @@ fn apply_craft_sheet_part(
             let px = col_width_to_px(w);
             if px > 0.0 {
                 sheet.default_col_width = px;
+                sheet.stored_default_col_width = stored_width(w);
             }
         } else if let Some(b) = fmt.base_col_width {
             let px = ((f64::from(b.min(255)) * 7.0 + 5.0) / 8.0).ceil() * 8.0;
@@ -438,6 +439,11 @@ fn read_sheet_notes_and_tables(cx: &mut Ctx<'_>, sp: &CraftSheetPart, rels: &[Re
     Ok(())
 }
 
+/// A width as the file wrote it, in 1/256 of a character.
+fn stored_width(w: f64) -> Option<u32> {
+    (w.is_finite() && w > 0.0).then(|| (w.min(255.0) * 256.0).round() as u32)
+}
+
 struct RawCol {
     min: u32,
     max: u32,
@@ -464,6 +470,7 @@ fn apply_col_entry(cx: &Ctx<'_>, c: RawCol, remaining: &mut u64, sheet: &mut She
         info.custom = c.custom_width && !c.best_fit;
         if c.custom_width || px != sheet.default_col_width {
             info.size = Some(px);
+            info.stored_width = stored_width(w);
         }
     }
     info.hidden = c.hidden;
