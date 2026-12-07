@@ -1247,3 +1247,26 @@ fn round_as_displayed_matches_excel() {
     assert_eq!(r("0", f64::MAX), f64::MAX);
     assert_eq!(r("0.0E+0", f64::MIN_POSITIVE), 2.2e-308);
 }
+
+/// A `[$-411]` tag shows Japanese month and weekday names and eras; the tag is the section's
+/// own language, so it does not depend on the system's.
+#[test]
+fn japanese_locale_tag_shows_japanese_names_and_eras() {
+    // 31 July 2020, a Friday.
+    let d = 44043.0;
+    assert_eq!(f("[$-411]yyyy\"年\"m\"月\"d\"日\"", d), "2020年7月31日");
+    assert_eq!(f("[$-411]dddd", d), "金曜日");
+    assert_eq!(f("[$-411]ddd", d), "金");
+    assert_eq!(f("[$-411]mmmm", d), "7月");
+    assert_eq!(f("[$-411]ggge\"年\"m\"月\"d\"日\"", d), "令和2年7月31日");
+    assert_eq!(f("[$-411]gg e", d), "令 2");
+    assert_eq!(f("[$-411]g ee", d), "R 02");
+    // The era changes on the day it starts: 30 April and 1 May 2019.
+    assert_eq!(f("[$-411]ggge", 43585.0), "平成31");
+    assert_eq!(f("[$-411]ggge", 43586.0), "令和1");
+    // Another language's tag keeps English names.
+    assert_eq!(f("[$-409]dddd, mmmm d, yyyy", d), "Friday, July 31, 2020");
+    // Without a Japanese locale `e` is the four-digit year and `g` stays text, as before.
+    assert_eq!(f("e", d), "2020");
+    assert_eq!(f("yyyy-mm-dd", d), "2020-07-31");
+}

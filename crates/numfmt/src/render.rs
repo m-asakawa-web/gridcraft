@@ -125,7 +125,13 @@ pub(crate) fn render_date(sec: &Section, v: f64, sys: DateSystem) -> Option<Out>
     let milli = ms % 1000;
     // No date in the section's calendar (serial 60 under `B2`): shown like an out-of-range date.
     let date = sec.calendar.date(&dt)?;
+    let ja = crate::locale::section_is_japanese(sec.lcid);
     let mut out = Out::default();
+    // `[$-F800]` shows the system's long date and ignores the rest of the code.
+    if sec.lcid == Some(crate::locale::LCID_SYSTEM_LONG_DATE) && ja {
+        let _ = write!(out.text, "{}年{}月{}日", date.year, date.month, date.day);
+        return Some(out);
+    }
     for t in &sec.toks {
         match t {
             Tok::Date(d) => {
@@ -134,12 +140,40 @@ pub(crate) fn render_date(sec: &Section, v: f64, sys: DateSystem) -> Option<Out>
                     DatePart::Year(n) => {
                         let _ = if n <= 2 { write!(text, "{:02}", date.year.rem_euclid(100)) } else { write!(text, "{:04}", date.year) };
                     }
+                    DatePart::Era(n) if ja => match crate::locale::japanese_era(&dt) {
+                        Some(e) => text.push_str(match n {
+                            1 => e.letter,
+                            2 => e.short,
+                            _ => e.name,
+                        }),
+                        None => text.extend(std::iter::repeat_n('g', n.into())),
+                    },
+                    DatePart::Era(n) => text.extend(std::iter::repeat_n('g', n.into())),
+                    DatePart::EraYear(n) => match crate::locale::japanese_era(&dt).filter(|_| ja) {
+                        Some(e) => push_padded(text, i64::from(dt.year) - i64::from(e.start_year) + 1, n),
+                        None => {
+                            let _ = write!(text, "{:04}", date.year);
+                        }
+                    },
+                    DatePart::Month(n) if ja => match n {
+                        1 | 2 => push_padded(text, date.month as i64, n),
+                        _ => {
+                            let _ = write!(text, "{}月", date.month);
+                        }
+                    },
                     DatePart::Month(n) => match n {
                         1 | 2 => push_padded(text, date.month as i64, n),
                         3 => text.push_str(date.month_short),
                         5 => text.extend(date.month_name.chars().take(1)),
                         _ => text.push_str(date.month_name),
                     },
+                    DatePart::Day(n) if ja && n >= 3 => {
+                        let w = crate::locale::JA_WEEKDAYS.get(dt.weekday as usize).copied().unwrap_or("");
+                        text.push_str(w);
+                        if n >= 4 {
+                            text.push_str("曜日");
+                        }
+                    }
                     DatePart::Day(n) => match n {
                         1 | 2 => push_padded(text, date.day as i64, n),
                         3 => text.push_str(date.day_short),

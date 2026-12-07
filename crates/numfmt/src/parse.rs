@@ -22,6 +22,10 @@ pub(crate) enum DatePart {
     AmPm,
     /// `A/P` with the letters as typed.
     AP(char, char),
+    /// `g`, `gg`, `ggg`: the Japanese era (`R`, `令`, `令和`).
+    Era(u8),
+    /// `e`, `ee`: the year of the Japanese era. Shown as the four-digit year outside a Japanese locale.
+    EraYear(u8),
 }
 
 impl DatePart {
@@ -31,7 +35,7 @@ impl DatePart {
     }
 
     pub(crate) fn is_calendar(self) -> bool {
-        matches!(self, DatePart::Year(_) | DatePart::Month(_) | DatePart::Day(_))
+        matches!(self, DatePart::Year(_) | DatePart::Month(_) | DatePart::Day(_) | DatePart::Era(_) | DatePart::EraYear(_))
     }
 }
 
@@ -146,6 +150,8 @@ pub(crate) struct Section {
     /// Date sections: has `AM/PM` or `A/P`, so hours show on the 12-hour clock.
     pub ampm: bool,
     pub calendar: Calendar,
+    /// The locale id of the section's `[$-xxxx]` tag, when it has one.
+    pub lcid: Option<u32>,
     /// Excel rejects the whole code because of this section: a `B` and digit that is not a
     /// calendar prefix, or a prefix before a number format (`B20.00`).
     pub invalid: bool,
@@ -279,6 +285,8 @@ struct Raw {
     cond: Option<Cond>,
     currency: bool,
     calendar: Calendar,
+    /// The locale id of a `[$-xxxx]` tag.
+    lcid: Option<u32>,
     /// The section's calendar prefix as written, `'1'` or `'2'` (whether or not a locale tag
     /// cancels it).
     prefix: Option<char>,
@@ -305,7 +313,8 @@ fn after_leading_brackets(cs: &[char]) -> (usize, bool) {
 
 fn tokenize(src: &str) -> Raw {
     let cs: Vec<char> = src.chars().collect();
-    let mut raw = Raw { toks: Vec::new(), color: None, cond: None, currency: false, calendar: Calendar::Gregorian, prefix: None, invalid: false };
+    let mut raw =
+        Raw { toks: Vec::new(), color: None, cond: None, currency: false, calendar: Calendar::Gregorian, lcid: None, prefix: None, invalid: false };
     let toks = &mut raw.toks;
     // With no `]` at or after a `[`, that `[` is a literal; checking this once keeps the scan linear.
     let last_close = cs.iter().rposition(|&c| c == ']');
@@ -378,7 +387,7 @@ fn tokenize(src: &str) -> Raw {
                 let close = if last_close.is_some_and(|l| l > i) { cs.get(i + 1..).and_then(|r| r.iter().position(|&d| d == ']')) } else { None };
                 if let Some(p) = close {
                     let content: String = cs.get(i + 1..i + 1 + p).unwrap_or(&[]).iter().collect();
-                    bracket(&mut raw_parts(toks, &mut raw.color, &mut raw.cond, &mut raw.currency), &content);
+                    bracket(&mut raw_parts(toks, &mut raw.color, &mut raw.cond, &mut raw.currency, &mut raw.lcid), &content);
                     i += p + 2;
                 } else {
                     push_lit(toks, "[");
@@ -428,6 +437,15 @@ fn tokenize(src: &str) -> Raw {
                 i += 3;
                 continue;
             }
+            'g' | 'G' => {
+                let mut n = 0usize;
+                while cs.get(i + n).is_some_and(|d| d.eq_ignore_ascii_case(&'g')) {
+                    n += 1;
+                }
+                toks.push(Tok::Date(DatePart::Era(n.min(255) as u8)));
+                i += n;
+                continue;
+            }
             'y' | 'Y' | 'm' | 'M' | 'd' | 'D' | 'h' | 'H' | 's' | 'S' | 'e' | 'E' => {
                 let lc = c.to_ascii_lowercase();
                 let mut n = 0usize;
@@ -437,7 +455,7 @@ fn tokenize(src: &str) -> Raw {
                 let n8 = n.min(255) as u8;
                 toks.push(Tok::Date(match lc {
                     'y' => DatePart::Year(n8),
-                    'e' => DatePart::Year(4),
+                    'e' => DatePart::EraYear(n8),
                     'm' => DatePart::Month(n8),
                     'd' => DatePart::Day(n8),
                     'h' => DatePart::Hour(n8),
@@ -468,10 +486,17 @@ struct RawParts<'a> {
     color: &'a mut Option<FormatColor>,
     cond: &'a mut Option<Cond>,
     currency: &'a mut bool,
+    lcid: &'a mut Option<u32>,
 }
 
-fn raw_parts<'a>(toks: &'a mut Vec<Tok>, color: &'a mut Option<FormatColor>, cond: &'a mut Option<Cond>, currency: &'a mut bool) -> RawParts<'a> {
-    RawParts { toks, color, cond, currency }
+fn raw_parts<'a>(
+    toks: &'a mut Vec<Tok>,
+    color: &'a mut Option<FormatColor>,
+    cond: &'a mut Option<Cond>,
+    currency: &'a mut bool,
+    lcid: &'a mut Option<u32>,
+) -> RawParts<'a> {
+    RawParts { toks, color, cond, currency, lcid }
 }
 
 /// Handles the content of a `[...]` tag.
@@ -488,7 +513,11 @@ fn bracket(p: &mut RawParts<'_>, content: &str) {
         return;
     }
     if let Some(body) = content.strip_prefix('$') {
-        let sym = body.split('-').next().unwrap_or("");
+        let mut parts = body.splitn(2, '-');
+        let sym = parts.next().unwrap_or("");
+        if let Some(id) = parts.next().and_then(|l| u32::from_str_radix(l.trim(), 16).ok()) {
+            *p.lcid = Some(id);
+        }
         if !sym.is_empty() {
             *p.currency = true;
             push_lit(p.toks, sym);
@@ -515,7 +544,17 @@ fn date_part(t: &Tok) -> Option<DatePart> {
 }
 
 fn analyze(raw: Raw) -> Section {
-    let Raw { toks, color, cond, currency, calendar, prefix, invalid } = raw;
+    let Raw { mut toks, color, cond, currency, calendar, lcid, prefix, invalid } = raw;
+    // `g` alone does not make a date format, as before eras were read: it stays text unless the
+    // section has a Japanese tag or another date part.
+    let japanese_tag = lcid.is_some_and(|id| id & 0x3FF == 0x11);
+    if !japanese_tag && !toks.iter().any(|t| matches!(t, Tok::Date(d) if !matches!(d, DatePart::Era(_)))) {
+        for t in &mut toks {
+            if let Tok::Date(DatePart::Era(n)) = *t {
+                *t = Tok::Lit("g".repeat(n.into()));
+            }
+        }
+    }
     let is_date = toks.iter().any(|t| matches!(t, Tok::Date(_)));
     let has_general = toks.iter().any(|t| matches!(t, Tok::General));
     let mut sec = Section {
@@ -536,6 +575,7 @@ fn analyze(raw: Raw) -> Section {
         needs_date: false,
         ampm: false,
         calendar,
+        lcid,
         invalid,
     };
     if is_date {

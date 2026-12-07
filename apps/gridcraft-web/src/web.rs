@@ -87,6 +87,15 @@ pub fn start() {
                     ) {
                         app.ui.language = browser;
                     }
+                    // Dates follow the browser's language too (`[$-F800]`, weekday and month names, eras):
+                    // Japanese in a Japanese browser. `?datelocale=ja|en` overrides it.
+                    let date_locale = match query_param("datelocale").as_deref() {
+                        Some("ja") => gridcraft_engine::numfmt::DateLocale::Japanese,
+                        Some("en") => gridcraft_engine::numfmt::DateLocale::English,
+                        _ if matches!(browser, gridcraft_ui_egui::i18n::Language::Ja) => gridcraft_engine::numfmt::DateLocale::Japanese,
+                        _ => gridcraft_engine::numfmt::DateLocale::English,
+                    };
+                    gridcraft_engine::numfmt::set_system_date_locale(date_locale);
                     // Preferences from an earlier visit (#1562), as the desktop app reads `ui.json`
                     // and `prefs.json`; a saved language replaces the browser's.
                     let (stored_ui, stored_prefs) = (stored(crate::prefs::UI_KEY), stored(crate::prefs::PREFS_KEY));

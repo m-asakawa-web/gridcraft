@@ -1,10 +1,12 @@
 //! GridCraft number formats: Excel format codes (`#,##0.00;[Red](#,##0.00)`, dates, fractions,
-//! scientific…), the General display format and the `TEXT()` worksheet function. en-US only.
+//! scientific…), the General display format and the `TEXT()` worksheet function. English by default;
+//! Japanese date names and eras follow a `[$-411]` tag or [`set_system_date_locale`].
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
 mod calendar;
 mod decimal;
+mod locale;
 mod parse;
 mod render;
 
@@ -13,6 +15,7 @@ use std::sync::Arc;
 use gridcraft_core::{CellError, DateSystem, Value};
 
 pub use decimal::format_general_fit;
+pub use locale::{DateLocale, set_system_date_locale, system_date_locale};
 
 use parse::{DatePart, SecKind, Section, Tok};
 use render::Out;
