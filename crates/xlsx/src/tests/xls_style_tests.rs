@@ -351,3 +351,22 @@ fn hostile_formatting_records_never_panic() {
         let _ = read_xls(&compound("Workbook", &stream[..cut]));
     }
 }
+
+/// A cell that uses a built-in format Excel leaves to the East Asian locale (28: the era date,
+/// 31: the date with 年月日) has that format, not General, so a date shows as a date.
+#[test]
+fn east_asian_built_in_formats_are_read_not_general() {
+    let mut f = default_fonts();
+    f.push(xf(0, 0, STYLE, plain()));
+    // Not plain (centred), as craft-xls leaves a cell whose only difference is General.
+    let centred = XfData { alc: 2, ..plain() };
+    f.push(xf(0, 28, CELL, XfData { alc: 2, ..plain() }));
+    f.push(xf(0, 31, CELL, XfData { alc: 2, ..plain() }));
+    f.push(xf(0, 14, CELL, centred));
+    let bytes = workbook(&f, &[number(0, 0, 1, 46188.0), number(0, 1, 2, 46188.0), number(0, 2, 3, 46188.0)]);
+    let (wb, _) = read_xls(&compound("Workbook", &bytes)).unwrap();
+    assert_eq!(style_at(&wb, "A1").num_fmt.as_str(), "[$-411]ggge\"年\"m\"月\"d\"日\"");
+    assert_eq!(style_at(&wb, "B1").num_fmt.as_str(), "yyyy\"年\"m\"月\"d\"日\"");
+    // A format the table already knows is untouched.
+    assert_eq!(style_at(&wb, "C1").num_fmt.as_str(), "m/d/yyyy");
+}

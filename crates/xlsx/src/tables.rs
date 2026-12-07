@@ -46,6 +46,23 @@ pub fn builtin_format(id: u32) -> Option<&'static str> {
     BUILTIN_FORMATS.iter().find(|(i, _)| *i == id).map(|(_, c)| *c)
 }
 
+/// The built-in ids Excel leaves to the East Asian locale that made the file (23 to 36 and 50 to
+/// 58 are not defined in en-US), with the codes a Japanese Excel gives them. A file that uses one
+/// without a `numFmt` of its own would otherwise show its dates as plain serial numbers. Only read
+/// from files: never written, so a saved file says the format in full.
+pub fn east_asian_builtin_format(id: u32) -> Option<&'static str> {
+    Some(match id {
+        27 | 36 | 50 | 57 => "[$-411]ge.m.d",
+        28 | 29 | 51 | 54 | 58 => "[$-411]ggge\"年\"m\"月\"d\"日\"",
+        31 => "yyyy\"年\"m\"月\"d\"日\"",
+        32 => "h\"時\"mm\"分\"",
+        33 => "h\"時\"mm\"分\"ss\"秒\"",
+        34 | 52 | 55 => "yyyy\"年\"m\"月\"",
+        35 | 53 | 56 => "m\"月\"d\"日\"",
+        _ => return None,
+    })
+}
+
 /// Id to write for a format code when it is a locale-independent built-in. The currency formats
 /// 5–8 and the accounting formats with a currency, 42 and 44, are written as custom formats because
 /// their meaning depends on the reader's locale.
@@ -363,6 +380,19 @@ mod tests {
         }
         assert_eq!(pt_to_px(15.0), 20.0);
         assert_eq!(px_to_pt(20.0), 15.0);
+    }
+
+    #[test]
+    fn east_asian_built_ins_are_read_but_never_written() {
+        assert_eq!(builtin_format(31), None);
+        assert_eq!(east_asian_builtin_format(31), Some("yyyy\"年\"m\"月\"d\"日\""));
+        assert_eq!(east_asian_builtin_format(28), east_asian_builtin_format(58));
+        assert_eq!(east_asian_builtin_format(14), None);
+        for id in (27..=36).chain(50..=58).filter(|&id| id != 30) {
+            let code = east_asian_builtin_format(id).unwrap_or_default();
+            assert!(!code.is_empty(), "{id}");
+            assert_eq!(builtin_id(code), None, "{id}");
+        }
     }
 
     #[test]

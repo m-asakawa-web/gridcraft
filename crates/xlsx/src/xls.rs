@@ -57,6 +57,35 @@ fn error(e: x::Error) -> IoError {
     }
 }
 
+/// The number format id (`ifmt`) of every XF record of the workbook, in file order; empty when the
+/// stream cannot be read (`read_with` has reported why).
+fn xf_format_ids(bytes: &[u8]) -> Vec<u16> {
+    const BOF: u16 = 0x0809;
+    const EOF: u16 = 0x000A;
+    const XF: u16 = 0x00E0;
+    let Ok(cf) = craft_cfb::CompoundFile::open(bytes) else { return Vec::new() };
+    let Some(id) = cf.child(0, "Workbook") else { return Vec::new() };
+    let Ok(stream) = cf.read_capped(id, 1 << 30) else { return Vec::new() };
+    let mut ids = Vec::new();
+    let mut at = 0usize;
+    let mut depth = 0u32;
+    // Records are `type: u16, length: u16, data`; the XFs are in the workbook globals, which end
+    // at the first EOF.
+    while let Some(head) = stream.get(at..at + 4) {
+        let kind = u16::from_le_bytes([head[0], head[1]]);
+        let len = usize::from(u16::from_le_bytes([head[2], head[3]]));
+        let Some(data) = stream.get(at + 4..at + 4 + len) else { break };
+        match kind {
+            BOF => depth += 1,
+            EOF => break,
+            XF if depth > 0 => ids.push(data.get(2..4).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]))),
+            _ => {}
+        }
+        at += 4 + len;
+    }
+    ids
+}
+
 /// GridCraft's wording of what the read skipped.
 fn warning(w: &x::Warning) -> String {
     use x::Warning as W;
@@ -101,7 +130,22 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
     if let Some(font) = &book.normal_font {
         wb.styles = StyleTable::with_default(Style { font: font_of(font), ..Style::default() });
     }
-    let styles: Vec<StyleId> = book.formats.iter().map(|f| wb.styles.intern(style_of(f))).collect();
+    // craft-xls reads the East Asian built-in formats (27 to 36, 50 to 58) as General: restore them.
+    let format_ids = xf_format_ids(bytes);
+    let styles: Vec<StyleId> = book
+        .formats
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let mut style = style_of(f);
+            if f.number_format.eq_ignore_ascii_case("General")
+                && let Some(code) = format_ids.get(i).and_then(|&id| crate::tables::east_asian_builtin_format(id.into()))
+            {
+                style.num_fmt = NumFmt::new(code);
+            }
+            wb.styles.intern(style)
+        })
+        .collect();
     wb.cell_styles = book.cell_styles.iter().map(|(name, f)| (name.clone(), style_of(f))).collect();
 
     let mut names: Vec<&str> = Vec::new();

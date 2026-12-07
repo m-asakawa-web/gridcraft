@@ -10,7 +10,7 @@ use gridcraft_model::{
     Workbook,
 };
 
-use crate::tables::{INDEXED, builtin_format, builtin_id};
+use crate::tables::{INDEXED, builtin_format, builtin_id, east_asian_builtin_format};
 use crate::xml::{El, esc_attr, num};
 
 // ---------------------------------------------------------------- reading
@@ -288,7 +288,7 @@ fn num_fmt_code(id: u32, custom: &HashMap<u32, NumFmt>) -> NumFmt {
     if let Some(c) = custom.get(&id) {
         return c.clone();
     }
-    NumFmt::new(builtin_format(id).unwrap_or("General"))
+    NumFmt::new(builtin_format(id).or_else(|| east_asian_builtin_format(id)).unwrap_or("General"))
 }
 
 fn read_xf(xf: &El, fonts: &[Font], fills: &[Fill], borders: &[Borders], fmts: &HashMap<u32, NumFmt>, checkboxes: &[bool]) -> Style {
