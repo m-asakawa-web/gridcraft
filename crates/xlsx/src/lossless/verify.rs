@@ -453,7 +453,13 @@ pub fn read_back(saved: &Parts, f: &Parts, original: Option<(&Parts, &Changed, &
             match ca.get(k) {
                 None => lost.push(format!("sheet '{}': cell {at} is missing after saving", sb.name)),
                 Some(cell_a) => {
-                    if vf(cell_a) != vf(cell_b) {
+                    // A formula cell nobody edited keeps the value the file cached; the engine may
+                    // have recalculated it since (volatile functions), and the formula is what counts.
+                    let cache_only = original.is_some()
+                        && cell_a.formula.is_some()
+                        && !changed_cells.contains(&(sa.name.clone(), k.row, k.col))
+                        && format!("{:?}", cell_a.formula) == format!("{:?}", cell_b.formula);
+                    if !cache_only && vf(cell_a) != vf(cell_b) {
                         lost.push(format!("sheet '{}': cell {at} reads differently after saving", sb.name));
                     } else if original.is_none() {
                         if format!("{:?}", a.styles.get(cell_a.style)) != format!("{:?}", b.styles.get(cell_b.style)) {

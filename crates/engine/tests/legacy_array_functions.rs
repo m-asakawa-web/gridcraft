@@ -279,6 +279,8 @@ fn one_cell_ranges_and_formulas_at_the_nesting_limit_save_as_read() {
     for (a, _) in rest {
         one_value(&s, CellRef::parse(a).unwrap(), a).unwrap();
     }
+    // The writer's own output is under test, not the opened file's bytes.
+    s.doc_mut().unwrap().source = None;
     let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
     let bytes = gridcraft_engine::io::base64_decode(saved["base64"].as_str().unwrap()).unwrap();
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
