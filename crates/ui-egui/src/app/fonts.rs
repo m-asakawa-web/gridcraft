@@ -14,6 +14,8 @@ impl SheetApp {
         self.fonts_rebind = false;
         self.fonts_han = Some(theme::HanOrder::of(self.ui.language));
         self.fonts_bound = self.used_fonts();
+        self.fonts_ea = self.used_ea_fonts();
+        self.fonts_gen = crate::font_supply::generation();
         self.fonts_seen = self.fonts_key();
     }
 
@@ -30,6 +32,50 @@ impl SheetApp {
             names.extend(d.wb.sheets.iter().flat_map(|sh| sh.shapes.iter().filter_map(|s| s.format.font.clone())));
         }
         names
+    }
+
+    /// The East Asian typefaces of the open workbooks' themes, body font first: what Excel draws
+    /// Japanese text with in a cell whose own font has no such glyphs. The theme's `<a:ea>` when it
+    /// names one, else its Japanese script entry (`<a:font script="Jpan">`, where Excel keeps ＭＳ Ｐ
+    /// ゴシック or 游ゴシック).
+    pub fn used_ea_fonts(&self) -> Vec<String> {
+        fn jpan(scripts: &[(String, String)]) -> Option<&String> {
+            scripts.iter().find(|(script, _)| script == "Jpan").map(|(_, face)| face)
+        }
+        let mut names: Vec<String> = Vec::new();
+        for d in self.session.documents() {
+            let t = &d.wb.theme;
+            for name in [
+                Some(&t.minor_font_ea).filter(|n| !n.is_empty()),
+                jpan(&t.minor_font_scripts),
+                Some(&t.major_font_ea).filter(|n| !n.is_empty()),
+                jpan(&t.major_font_scripts),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+        }
+        names
+    }
+
+    /// What the open workbooks need from the host, if it changed since it was last asked: every
+    /// font name they use (and the theme's East Asian ones), each with the family the substitution
+    /// table draws it with and what the host has supplied for it. `None` while nothing changed, so
+    /// the web app can call this every frame and post a message only on a change.
+    pub fn fonts_to_report(&mut self) -> Option<Vec<crate::font_supply::Need>> {
+        let (uid, rev) = self.fonts_key();
+        let key = (uid, rev, crate::font_supply::generation());
+        if self.fonts_reported == Some(key) {
+            return None;
+        }
+        self.fonts_reported = Some(key);
+        let mut names = self.used_fonts();
+        names.extend(self.used_ea_fonts());
+        Some(crate::font_supply::needs(&names))
     }
 
     /// The open workbooks' (uid, revision), folded: [`Self::used_fonts`] changes only with it.
@@ -89,6 +135,9 @@ impl SheetApp {
         self.fonts_set = true;
         // The rebuilt set has no workbook fonts yet: bind them again once it is active.
         self.fonts_bound.clear();
+        self.fonts_ea.clear();
+        self.fonts_supplied = false;
+        self.fonts_gen = crate::font_supply::generation();
         self.fonts_seen = (0, 0);
         self.fonts_han = Some(theme::HanOrder::of(self.ui.language));
         ctx.request_repaint();
@@ -99,17 +148,88 @@ impl SheetApp {
     /// (same one-frame cost as startup). Only when an open workbook changed.
     fn rebind_workbook_fonts(&mut self, ctx: &egui::Context) {
         let seen = self.fonts_key();
-        if seen == self.fonts_seen {
+        let generation = crate::font_supply::generation();
+        if seen == self.fonts_seen && generation == self.fonts_gen {
             return;
         }
         let used = self.used_fonts();
+        let ea = self.used_ea_fonts();
         self.fonts_seen = seen;
-        if used == self.fonts_bound {
+        if used == self.fonts_bound && ea == self.fonts_ea && generation == self.fonts_gen {
             return;
         }
-        craft_ui::fonts::load(ctx, theme::font_definitions_with(self.ui.language, &used));
+        // A browser has no installed fonts to bind: without a supplied face the set stays as built.
+        let supplied = crate::font_supply::provides_any(&used) || crate::font_supply::provides_any(&ea);
+        if cfg!(target_arch = "wasm32") && !supplied && !self.fonts_supplied {
+            self.fonts_bound = used;
+            self.fonts_ea = ea;
+            self.fonts_gen = generation;
+            return;
+        }
+        self.fonts_supplied = supplied;
+        craft_ui::fonts::load(ctx, theme::font_definitions_with_ea(self.ui.language, &used, &ea));
         self.fonts_bound = used;
+        self.fonts_ea = ea;
+        self.fonts_gen = generation;
         self.fonts_rebind = true;
         ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gridcraft_engine::Session;
+
+    fn app_using(font: &str) -> SheetApp {
+        let mut session = Session::new();
+        session.new_workbook();
+        session.execute("home.fontName", serde_json::json!({"range": "A1:B2", "name": font})).expect("set the font");
+        let mut app = SheetApp::new(session, crate::Services::default());
+        app.use_prepared_fonts();
+        app
+    }
+
+    #[test]
+    /// The host is told once which fonts the workbooks use, again only when they or the supplied faces change.
+    fn fonts_are_reported_when_they_change() {
+        let _g = crate::font_supply::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::font_supply::clear_fonts();
+        crate::font_supply::reset_table();
+        let mut app = app_using("ＭＳ Ｐゴシック");
+        let first = app.fonts_to_report().expect("the first report");
+        let ms = first.iter().find(|n| n.name == "ＭＳ Ｐゴシック").expect("the cell font is listed");
+        assert_eq!(ms.substitute.as_deref(), Some("BIZ UDPGothic"));
+        assert_eq!(ms.provided, None);
+        assert!(first.iter().any(|n| n.name == "Calibri" && n.substitute.is_none()), "the other fonts of the book are listed too");
+        assert!(app.fonts_to_report().is_none(), "nothing changed");
+        crate::font_supply::add_font("BIZ UDPGothic", epaint_default_fonts::UBUNTU_LIGHT.to_vec(), None, None, None).unwrap();
+        let second = app.fonts_to_report().expect("a supplied face changes the report");
+        assert_eq!(second.iter().find(|n| n.name == "ＭＳ Ｐゴシック").map(|n| n.provided), Some(Some(crate::font_supply::Source::Substitute)));
+        assert!(app.fonts_to_report().is_none());
+        crate::font_supply::clear_fonts();
+    }
+
+    #[test]
+    /// A face supplied later is bound into the font set at the next frame, and a name nobody supplied is left alone.
+    fn a_supplied_face_rebinds_the_open_workbooks_fonts() {
+        let _g = crate::fonts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _s = crate::font_supply::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::font_supply::clear_fonts();
+        crate::font_supply::reset_table();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut app = app_using("ＭＳ Ｐ明朝");
+        let role = crate::fonts::role_key("ＭＳ Ｐ明朝", false, false);
+        // No host fonts yet (a browser's case): the set is left as it was built.
+        app.rebind_workbook_fonts(&ctx);
+        assert!(!app.fonts_supplied && !app.fonts_rebind);
+        crate::font_supply::add_font("BIZ UDPMincho", epaint_default_fonts::UBUNTU_LIGHT.to_vec(), None, None, None).unwrap();
+        app.rebind_workbook_fonts(&ctx);
+        assert!(app.fonts_rebind, "the set is rebuilt and this frame's paint skipped");
+        assert!(crate::fonts::is_bound(&role), "the supplied face is bound under the workbook's font name");
+        assert!(app.fonts_supplied);
+        crate::font_supply::clear_fonts();
+        crate::fonts::set_bound([]);
     }
 }

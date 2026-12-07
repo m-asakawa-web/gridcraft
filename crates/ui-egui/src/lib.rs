@@ -37,6 +37,7 @@ pub mod doc_windows;
 pub mod editor;
 pub mod equation;
 mod floating_pictures;
+pub mod font_supply;
 pub mod fonts;
 pub mod form_controls;
 pub mod formula_bar;
@@ -320,6 +321,14 @@ pub struct SheetApp {
     /// The open workbooks' (uid, revision), folded, that `fonts_bound` was computed for, so the
     /// style tables are walked only when a workbook changes.
     fonts_seen: (u64, u64),
+    /// The East Asian fonts and the [`font_supply::generation`] that `fonts_bound` was built with:
+    /// a change in either rebinds.
+    fonts_ea: Vec<String>,
+    fonts_gen: u64,
+    /// Whether the current font set carries any host-supplied face.
+    fonts_supplied: bool,
+    /// What the host was last told the open workbooks need (see [`SheetApp::fonts_to_report`]).
+    fonts_reported: Option<(u64, u64, u64)>,
     /// Set while a font-set change is pending activation: skip this frame's paint, like the
     /// startup `fonts_ready` gate (egui applies new definitions at the next pass).
     fonts_rebind: bool,

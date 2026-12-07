@@ -233,7 +233,8 @@ pub fn start_scan() {
 
 /// Whether the background scan has finished.
 pub fn scan_done() -> bool {
-    CATALOG.get().is_some()
+    // A browser has nothing to scan: its fonts come from the host page (`font_supply`).
+    cfg!(target_arch = "wasm32") || CATALOG.get().is_some()
 }
 
 /// The faces of one installed family, by any of its names, regular-weight first (the order roles
@@ -372,6 +373,64 @@ pub fn bind_faces(fonts: &mut egui::FontDefinitions, family: &str, faces: &[Face
         set_synthetic(&role, BOLD, bold && (face_key(drawn) != face_key(primary) || !own_bold));
         chain.extend(base.iter().cloned());
         fonts.families.insert(egui::FontFamily::Name(role.clone().into()), chain);
+        bound.push(role);
+    }
+    bound
+}
+
+/// The face of `faces` to draw one role with: an exact weight and slant, else the regular face,
+/// else any (so a family supplied with one face still draws every role).
+fn pick_supplied(faces: &[crate::font_supply::SuppliedFont], bold: bool, italic: bool) -> Option<&crate::font_supply::SuppliedFont> {
+    let exact = |b: bool, i: bool| faces.iter().find(|f| f.bold == b && f.italic == i);
+    (match (bold, italic) {
+        (true, true) => exact(true, true).or_else(|| exact(true, false)).or_else(|| exact(false, true)),
+        (true, false) => exact(true, false),
+        (false, true) => exact(false, true),
+        (false, false) => None,
+    })
+    .or_else(|| exact(false, false))
+    .or_else(|| faces.first())
+}
+
+/// The face to draw East Asian text with in a bold or regular role.
+pub(crate) fn pick_supplied_for(faces: &[crate::font_supply::SuppliedFont], bold: bool) -> Option<&crate::font_supply::SuppliedFont> {
+    pick_supplied(faces, bold, false)
+}
+
+/// The egui font-data key of a supplied face.
+fn supplied_key(face: &crate::font_supply::SuppliedFont) -> String {
+    format!("fnt-sup:{}", face.id)
+}
+
+/// Adds a supplied face's data to `fonts` (once) and returns its key.
+pub fn add_supplied_data(fonts: &mut egui::FontDefinitions, face: &crate::font_supply::SuppliedFont) -> String {
+    let key = supplied_key(face);
+    if !fonts.font_data.contains_key(&key) {
+        // The bytes are shared with the registry, not copied into the text engine.
+        let blob: egui::epaint::text::Blob = face.bytes.clone();
+        fonts.font_data.insert(key.clone(), std::sync::Arc::new(egui::FontData::from_blob(blob, face.index)));
+    }
+    key
+}
+
+/// The faces a host supplied for one workbook font, bound under `family` (the name the workbook
+/// uses), one egui family per cell role, as [`bind_faces`] does for installed fonts. Returns the
+/// role keys now bound. A face the family lacks (bold, italic) is imitated from its regular one,
+/// the same way Excel does. East Asian text in the family finds its glyphs in the supplied face;
+/// Latin text it lacks falls to the default fonts behind it.
+pub fn bind_supplied(fonts: &mut egui::FontDefinitions, family: &str, faces: &[crate::font_supply::SuppliedFont]) -> Vec<String> {
+    let base: Vec<String> = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+    let mut bound: Vec<String> = Vec::new();
+    for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+        let Some(primary) = pick_supplied(faces, bold, italic) else { continue };
+        let role = role_key(family, bold, italic);
+        let key = add_supplied_data(fonts, primary);
+        let mut chain = vec![key];
+        chain.extend(base.iter().cloned());
+        fonts.families.insert(egui::FontFamily::Name(role.clone().into()), chain);
+        // Imitate what the drawn face lacks, as for an installed family.
+        set_synthetic(&role, SLANT, italic && !primary.italic);
+        set_synthetic(&role, BOLD, bold && !primary.bold);
         bound.push(role);
     }
     bound
