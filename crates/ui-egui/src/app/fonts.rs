@@ -78,8 +78,42 @@ impl SheetApp {
         Some(crate::font_supply::needs(&names))
     }
 
+    /// Every face the open workbooks draw with: each font name used by a style, with whether
+    /// it is used bold, plus the theme fonts and the theme's East Asian ones (regular, and bold
+    /// as well when any style is bold: Japanese text in a bold cell falls back to them). For a
+    /// host that fetches only the faces a workbook needs.
+    pub fn used_font_faces(&self) -> Vec<(String, bool)> {
+        let mut faces: Vec<(String, bool)> = Vec::new();
+        let mut push = |name: &str, bold: bool| {
+            if !name.trim().is_empty() && !faces.iter().any(|(n, b)| n == name && *b == bold) {
+                faces.push((name.to_string(), bold));
+            }
+        };
+        let mut any_bold = false;
+        for d in self.session.documents() {
+            for (_, s) in d.wb.styles.iter() {
+                push(&s.font.name, s.font.bold);
+                any_bold |= s.font.bold;
+            }
+            push(&d.wb.theme.major_font, false);
+            push(&d.wb.theme.minor_font, false);
+            for sh in &d.wb.sheets {
+                for name in sh.shapes.iter().filter_map(|s| s.format.font.as_deref()) {
+                    push(name, false);
+                }
+            }
+        }
+        for name in self.used_ea_fonts() {
+            push(&name, false);
+            if any_bold {
+                push(&name, true);
+            }
+        }
+        faces
+    }
+
     /// The open workbooks' (uid, revision), folded: [`Self::used_fonts`] changes only with it.
-    fn fonts_key(&self) -> (u64, u64) {
+    pub fn fonts_key(&self) -> (u64, u64) {
         self.session
             .documents()
             .iter()

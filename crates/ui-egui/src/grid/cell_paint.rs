@@ -196,6 +196,58 @@ pub(crate) fn rotated_text_pos(rect: Rect, size: egui::Vec2, angle: f32, h: HAli
     pos2(x, y) - turned.min.to_vec2()
 }
 
+/// How a character of vertical text (textRotation 255) is drawn in its upright stack.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum VerticalGlyph {
+    /// As it is: kanji, kana, letters and digits stand upright.
+    Upright,
+    /// Turned a quarter clockwise: brackets, the long vowel mark, dashes and wave dashes, whose
+    /// vertical forms are their horizontal ones turned (the fonts carry no `vert` forms).
+    Turned,
+    /// Drawn in the top right quarter of its square: the comma and full stop of vertical writing.
+    Corner,
+    /// Moved toward the top right by this share of the font size: small kana.
+    Nudged(f32),
+}
+
+/// What vertical writing does with `ch` (see [`VerticalGlyph`]).
+pub(crate) fn vertical_glyph(ch: char) -> VerticalGlyph {
+    match ch {
+        '(' | ')' | '（' | '）' | '[' | ']' | '［' | '］' | '{' | '}' | '｛' | '｝' | '「' | '」' | '『' | '』' | '【' | '】' | '〔' | '〕'
+        | '〈' | '〉' | '《' | '》' | '〖' | '〗' | '〘' | '〙' | '<' | '>' | '＜' | '＞' | 'ー' | 'ｰ' | '－' | '-' | '‐' | '—' | '―' | '–'
+        | '〜' | '～' | '~' | '…' | '‥' | '＝' | '=' | '→' | '←' | ':' | '：' | ';' | '；' => VerticalGlyph::Turned,
+        '、' | '。' | '，' | '．' | '､' | '｡' | ',' | '.' => VerticalGlyph::Corner,
+        'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'っ' | 'ゃ' | 'ゅ' | 'ょ' | 'ゎ' | 'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ッ' | 'ャ' | 'ュ' | 'ョ' | 'ヮ' | 'ヵ'
+        | 'ヶ' => VerticalGlyph::Nudged(0.1),
+        _ => VerticalGlyph::Upright,
+    }
+}
+
+/// The columns of vertical text (textRotation 255), first line first (Excel draws it rightmost).
+/// Each line of the text is a column; with Wrap Text on, a line longer than `per_column`
+/// characters continues in the next column. With it off, the line breaks are ignored and the
+/// text is one column, as Excel does for horizontal text.
+pub(crate) fn vertical_columns(text: &str, wrap: bool, per_column: usize) -> Vec<Vec<char>> {
+    let per_column = per_column.max(1);
+    if !wrap {
+        let one: Vec<char> = text.chars().filter(|&ch| ch != '\n' && ch != '\r').collect();
+        return if one.is_empty() { Vec::new() } else { vec![one] };
+    }
+    let mut columns = Vec::new();
+    for line in text.split('\n') {
+        let chars: Vec<char> = line.chars().filter(|&ch| ch != '\r').collect();
+        if chars.is_empty() {
+            columns.push(Vec::new());
+            continue;
+        }
+        columns.extend(chars.chunks(per_column).map(<[char]>::to_vec));
+    }
+    while columns.last().is_some_and(Vec::is_empty) {
+        columns.pop();
+    }
+    columns
+}
+
 /// A merged range, where it is drawn, and the visible rows and columns.
 #[derive(Clone, Copy)]
 pub(super) struct MergedArea {

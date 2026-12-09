@@ -444,13 +444,27 @@ fn bound() -> &'static std::sync::RwLock<HashSet<String>> {
     BOUND.get_or_init(|| std::sync::RwLock::new(HashSet::new()))
 }
 
+// Tests run in threads of their own and many build font sets: each test thread keeps its own
+// bound set, so one test's font set never answers another's `is_bound`.
+#[cfg(test)]
+thread_local! {
+    static TEST_BOUND: std::cell::RefCell<Option<HashSet<String>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Record the role families a freshly built [`egui::FontDefinitions`] bound.
 pub fn set_bound(keys: impl IntoIterator<Item = String>) {
-    *bound().write().unwrap_or_else(std::sync::PoisonError::into_inner) = keys.into_iter().collect();
+    let keys: HashSet<String> = keys.into_iter().collect();
+    #[cfg(test)]
+    TEST_BOUND.with(|b| *b.borrow_mut() = Some(keys.clone()));
+    *bound().write().unwrap_or_else(std::sync::PoisonError::into_inner) = keys;
 }
 
 /// Is this exact role family bound to font data?
 pub fn is_bound(role: &str) -> bool {
+    #[cfg(test)]
+    if let Some(found) = TEST_BOUND.with(|b| b.borrow().as_ref().map(|set| set.contains(role))) {
+        return found;
+    }
     bound().read().unwrap_or_else(std::sync::PoisonError::into_inner).contains(role)
 }
 

@@ -97,9 +97,20 @@ downloading them. The two sides talk `postMessage` with plain window messages th
 | `gridcraft:setFontMap` | page → app | `rules`: `[{ canon, patterns, to, class }]` replacing the built-in table of which family stands in for a font name (patterns are prefixes of names folded to NFKC, lower case, no spaces; `*` leads a substring pattern) |
 | `gridcraft:clearFonts` | page → app | forget every supplied face |
 
-A web build has no installed fonts and bundles none, so a Japanese workbook set in `ＭＳ Ｐゴシック`
-or `游明朝` is drawn in whatever the page supplies. Wait for `gridcraft:fontsNeeded`, fetch only the
-faces it lists, and send them with `gridcraft:addFont`.
+A web build has no installed fonts and builds none into the wasm. A Japanese workbook set in
+`ＭＳ Ｐゴシック` or `游明朝` is drawn with the face the substitution table names for it (BIZ UDPGothic,
+Noto Serif JP…), from either of two places:
+
+- **`fonts/` next to `index.html`** (no page wiring needed). When a workbook opens, the app fetches
+  the faces it draws with, and only those, from `fonts/<file>.ttf.txt`: `BIZUDPGothic-Regular`,
+  `BIZUDPGothic-Bold`, `BIZUDGothic-*`, `BIZUDPMincho-*`, `BIZUDMincho-*`, `NotoSansJP-*`,
+  `NotoSerifJP-*`, `ZenMaruGothic-*` (`Regular`, `Bold`) and `DelaGothicOne-Regular`
+  (`apps/gridcraft-web/src/font_fetch.rs`). They are TrueType files (SIL OFL 1.1, from
+  google/fonts; subsets are fine) with `.txt` added so that servers which only hand out a fixed
+  list of file types serve them; ship each family's `OFL-*.txt` beside them. A missing folder or
+  file is skipped quietly.
+- **The page**: wait for `gridcraft:fontsNeeded`, fetch only the faces it lists, and send them
+  with `gridcraft:addFont`. A face the page sends wins over `fonts/`.
 
 In host mode the app starts with an empty workbook instead of a sample, so the framing page
 should guard leaving the page while changes are unsaved. `&author=` names the user for the

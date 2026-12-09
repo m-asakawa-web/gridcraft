@@ -360,8 +360,9 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     // Digits fit by the cell's own font and size, not the default 11pt (9pt marks in narrow columns).
     let avail_w = rect.right() - text_left;
     // General numbers fit by Excel's own measure, not by the fallback font's wider digits: a column
-    // holds as many digits as its width says (7 px of an 11 pt digit, scaled to the cell's size).
-    let text_w = |t: &str| t.chars().count() as f32 * 7.0 * (st.font.size / 11.0) * z;
+    // holds as many digits as its width says: the Normal font's digit width, the unit the column
+    // widths are in (7 px for Calibri 11, 8 px for ＭＳ Ｐゴシック 11), scaled to the cell's size.
+    let text_w = |t: &str| t.chars().count() as f32 * excel_digit_width(wb, st.font.size) * z;
     let (mut text, ncolor, numeric, fill_char) = display_text(wb, sh, c, &v, st, avail_w - 2.0 * 2.5 * z, &text_w);
     if sh.show_formulas && sh.cell(c).is_some_and(|cell| cell.formula.is_some()) {
         text = crate::formula_locale::display(&text, crate::i18n::current(p.ctx()).formula_locale(), wb, si);
@@ -371,45 +372,25 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     }
     let color = ncolor.unwrap_or(lk.text_color);
     let direction = crate::text_direction::cell_direction(st.align.reading_order, &text);
-    let halign = match st.align.h {
-        HAlign::General => match v {
-            Value::Number(_) => HAlign::Right,
-            Value::Bool(_) | Value::Error(_) => HAlign::Center,
-            _ if numeric => HAlign::Right,
-            _ if direction == egui::epaint::text::TextDirection::RightToLeft && !sh.right_to_left => HAlign::Right,
-            _ => HAlign::Left,
-        },
-        h => painted_halign(h, geo.rtl),
-    };
+    let rtl_text = direction == egui::epaint::text::TextDirection::RightToLeft && !sh.right_to_left;
+    let halign = cell_halign(st.align.h, &v, numeric, rtl_text, geo.rtl);
     let indent = st.align.indent as f32 * 9.0 * z;
     let pad = 2.5 * z;
     let rotated = st.align.rotation != 0 && st.align.rotation != 255;
-    // Vertical text (textRotation 255): one character a line, each upright, stacked downward.
-    let stacked = st.align.rotation == 255;
-    if stacked {
-        text = text.chars().filter(|&ch| ch != '\n' && ch != '\r').map(String::from).collect::<Vec<_>>().join("\n");
+    // Vertical text (textRotation 255): upright characters in columns read right to left.
+    if st.align.rotation == 255 {
+        let ink = VerticalInk { font: &font, color, slant, bold_dx: bold_dx(size) };
+        paint_vertical_text(p, *rect, &text, &ink, &st.align, z);
+        return;
     }
-    // Rotated text wraps along its own direction (below), not across the column width.
-    if !rotated && (stacked || st.align.wrap || st.align.h == HAlign::Justify) {
-        let wrap_w = if stacked { f32::INFINITY } else { (rect.width() - 2.0 * pad - indent).max(4.0) };
+    // Rotated text wraps along its own direction (below), not across the column width. Numbers
+    // and dates never wrap: they fit their digits to the cell or show ### (below), as in Excel.
+    if wraps_across(&st.align, numeric || matches!(v, Value::Number(_))) {
+        let wrap_w = (rect.width() - 2.0 * pad - indent).max(4.0);
         let mut job = cell_job(text.clone(), font.clone(), color, wrap_w, slant);
         job.direction = direction;
         job.halign_min_is_start = false;
-        if stacked {
-            // Excel stacks upright characters tight: a line is the font size plus a little.
-            for sec in &mut job.sections {
-                sec.format.line_height = Some(size * 1.15);
-            }
-        }
-        job.halign = if stacked {
-            egui::Align::Center
-        } else {
-            match painted_halign(halign, geo.rtl) {
-                HAlign::Center | HAlign::CenterAcross => egui::Align::Center,
-                HAlign::Right => egui::Align::RIGHT,
-                _ => egui::Align::LEFT,
-            }
-        };
+        job.halign = galley_align(painted_halign(halign, geo.rtl));
         let galley = p.layout_job(job);
         let x = match halign {
             HAlign::Center | HAlign::CenterAcross => rect.center().x - galley.rect.center().x,
@@ -559,6 +540,114 @@ fn unwrapped_cell_text_x(x: f32, galley: &egui::Galley, rtl: bool) -> f32 {
         x + (layout.left() + layout.right()) - (ink.left() + ink.right())
     } else {
         x
+    }
+}
+
+/// How wide Excel takes a digit of a cell font of `size` points to be when it fits a General number
+/// to its column: the workbook's Normal font's maximum digit width (the unit its column widths are
+/// in: 7 px for Calibri 11, 8 px for ＭＳ Ｐゴシック 11), scaled to the cell's size.
+fn excel_digit_width(wb: &Workbook, size: f32) -> f32 {
+    let normal = &wb.styles.get(gridcraft_engine::model::StyleId::DEFAULT).font;
+    let mdw = gridcraft_engine::model::font_names::max_digit_width(&normal.name, normal.size).unwrap_or(7) as f32;
+    mdw * size / normal.size.max(1.0)
+}
+
+/// Whether a cell's text wraps across the column width: Wrap Text or Justify on upright text that
+/// is not a number (numbers and dates fit their digits or show ###, as in Excel).
+fn wraps_across(align: &gridcraft_engine::model::Alignment, number: bool) -> bool {
+    let rotated = align.rotation != 0 && align.rotation != 255;
+    !rotated && !number && (align.wrap || align.h == HAlign::Justify)
+}
+
+/// How a wrapped galley lines up its lines for a cell's horizontal alignment.
+fn galley_align(h: HAlign) -> egui::Align {
+    match h {
+        HAlign::Center | HAlign::CenterAcross => egui::Align::Center,
+        HAlign::Right => egui::Align::RIGHT,
+        _ => egui::Align::LEFT,
+    }
+}
+
+/// Where a cell's text sits across: General puts numbers right, logicals and errors in the middle,
+/// text left (right for right-to-left text on a left-to-right sheet).
+fn cell_halign(h: HAlign, v: &Value, numeric: bool, rtl_text: bool, rtl_sheet: bool) -> HAlign {
+    match h {
+        HAlign::General => match v {
+            Value::Number(_) => HAlign::Right,
+            Value::Bool(_) | Value::Error(_) => HAlign::Center,
+            _ if numeric || rtl_text => HAlign::Right,
+            _ => HAlign::Left,
+        },
+        h => painted_halign(h, rtl_sheet),
+    }
+}
+
+/// How the characters of vertical text are drawn.
+struct VerticalInk<'a> {
+    font: &'a FontId,
+    color: Color32,
+    slant: bool,
+    bold_dx: f32,
+}
+
+/// Vertical text (textRotation 255) as Excel draws it: each character upright under the one before,
+/// the first line in the rightmost column and each next one to its left; with Wrap Text on, a
+/// line taller than the cell goes on in the next column. Brackets and dashes are turned to their
+/// vertical forms and the comma and full stop sit in the top right of their square. The block of
+/// columns sits in the cell by the horizontal alignment; each column runs by the vertical one.
+fn paint_vertical_text(p: &Painter, rect: Rect, text: &str, ink: &VerticalInk<'_>, align: &gridcraft_engine::model::Alignment, z: f32) {
+    use super::cell_paint::{VerticalGlyph, vertical_columns, vertical_glyph};
+    let size = ink.font.size;
+    let pad = 2.5 * z;
+    // A character's square down the column, and a column's width across: Excel's line pitch.
+    let advance = size * 1.1;
+    let column_w = size * 1.25;
+    let per_column = ((rect.height() - 2.0 * pad) / advance).floor().max(1.0) as usize;
+    let columns = vertical_columns(text, align.wrap, per_column);
+    if columns.is_empty() {
+        return;
+    }
+    let block_w = columns.len() as f32 * column_w;
+    let indent = align.indent as f32 * 9.0 * z;
+    let left = match align.h {
+        HAlign::Left => rect.left() + pad + indent,
+        HAlign::Right => rect.right() - pad - indent - block_w,
+        _ => rect.center().x - block_w / 2.0,
+    };
+    let cp = p.with_clip_rect(rect.intersect(p.clip_rect()));
+    for (i, column) in columns.iter().enumerate() {
+        let x = left + block_w - (i as f32 + 0.5) * column_w;
+        let height = column.len() as f32 * advance;
+        let top = match align.v {
+            VAlign::Top => rect.top() + pad,
+            VAlign::Bottom => rect.bottom() - pad - height,
+            _ => rect.center().y - height / 2.0,
+        };
+        for (j, &ch) in column.iter().enumerate() {
+            let centre = pos2(x, top + (j as f32 + 0.5) * advance);
+            let galley = p.layout_job(cell_job(ch.to_string(), ink.font.clone(), ink.color, f32::INFINITY, ink.slant));
+            let (line_top, line_bottom) = galley_baseline_bounds(&galley);
+            // The middle of the glyph's line box, which upright text centres on.
+            let mid = vec2(galley.size().x / 2.0, (line_top + line_bottom) / 2.0);
+            match vertical_glyph(ch) {
+                VerticalGlyph::Turned => {
+                    // egui turns a galley about its top-left corner: a quarter turn clockwise takes
+                    // the point (x, y) of the galley to (-y, x).
+                    let pos = centre - vec2(-mid.y, mid.x);
+                    paint_rotated_galley(&cp, pos, galley, ink.color, std::f32::consts::FRAC_PI_2, ink.bold_dx);
+                }
+                VerticalGlyph::Corner => {
+                    let bounds = galley.mesh_bounds;
+                    let glyph_mid = if bounds.is_finite() && bounds.width() > 0.0 { bounds.center().to_vec2() } else { mid };
+                    let target = centre + vec2(size * 0.25, -size * 0.25);
+                    paint_cell_galley(&cp, target - glyph_mid, galley, ink.color, ink.bold_dx);
+                }
+                VerticalGlyph::Nudged(share) => {
+                    paint_cell_galley(&cp, centre - mid + vec2(size * share, -size * share), galley, ink.color, ink.bold_dx);
+                }
+                VerticalGlyph::Upright => paint_cell_galley(&cp, centre - mid, galley, ink.color, ink.bold_dx),
+            }
+        }
     }
 }
 

@@ -18,11 +18,14 @@
 //! (`api`).
 //! `?chrome=none|notitlebar|nofiletab` leaves the title bar and/or the File tab undrawn for a host
 //! that embeds the sheet in its own window (see `Chrome`). Preferences (theme, interface size,
-//! editing options…) are kept in `localStorage` (`prefs`).
+//! editing options…) are kept in `localStorage` (`prefs`). The Japanese faces a workbook's fonts are
+//! drawn with are fetched from `fonts/` next to the page when it has them (`font_fetch`).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod api;
+#[cfg(target_arch = "wasm32")]
+mod font_fetch;
 #[cfg(target_arch = "wasm32")]
 mod host;
 #[cfg(any(target_arch = "wasm32", test))]

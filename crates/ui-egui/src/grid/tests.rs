@@ -531,3 +531,32 @@ fn kept_sheet_geometry_and_cf_statistics_follow_every_change() {
     assert!(!Arc::ptr_eq(&kept(&app).0, &ri));
     check_cf(&mut app);
 }
+
+/// Vertical text (textRotation 255) with Wrap Text on: each line is a column, first line first
+/// (drawn rightmost), and a line taller than the cell goes on in the next column. Off, the
+/// breaks are ignored and the text stays one column.
+#[test]
+fn vertical_text_splits_into_columns_by_line_and_height() {
+    use super::cell_paint::vertical_columns;
+    let cols = vertical_columns("民間\n(台）", true, 4);
+    assert_eq!(cols, vec![vec!['民', '間'], vec!['(', '台', '）']]);
+    let tall = vertical_columns("公共等\n(台）", true, 2);
+    assert!(tall.len() > 2, "lines taller than the cell continue in more columns");
+    assert!(tall.iter().all(|c| c.len() <= 2));
+    assert_eq!(tall[0], vec!['公', '共']);
+    assert_eq!(vertical_columns("民間\n(台）", false, 2).len(), 1);
+    assert!(vertical_columns("", true, 3).is_empty());
+}
+
+/// Brackets and the long vowel mark turn to their vertical forms; kanji and kana stay upright.
+#[test]
+fn vertical_text_turns_brackets_but_not_letters() {
+    use super::cell_paint::{VerticalGlyph, vertical_glyph};
+    for ch in ['(', '）', '「', '』', '【', 'ー', '〜'] {
+        assert_eq!(vertical_glyph(ch), VerticalGlyph::Turned, "{ch}");
+    }
+    for ch in ['民', 'あ', 'ア', '1'] {
+        assert_eq!(vertical_glyph(ch), VerticalGlyph::Upright, "{ch}");
+    }
+    assert_eq!(vertical_glyph('。'), VerticalGlyph::Corner);
+}
