@@ -175,7 +175,9 @@ impl Bridge {
                 log::error!("couldn't tell the page that saving {} was stopped: {e}", block.name);
             }
         }
-        self.host.post_dirty(app.session.documents().iter().any(|d| d.is_dirty()));
+        // A cell being typed into counts as unsaved too: the host asks before closing, and a
+        // save that enters it first still follows.
+        self.host.post_dirty(app.editor.is_some() || app.session.documents().iter().any(|d| d.is_dirty()));
         if let Some(needs) = app.fonts_to_report()
             && let Err(e) = self.post_fonts_needed(&needs)
         {
