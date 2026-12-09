@@ -92,6 +92,14 @@ downloading them. The two sides talk `postMessage` with plain window messages th
 | `gridcraft:save` | app → page | `name`, `bytes` (a transferred `ArrayBuffer`): every file the app would otherwise download (Save, Save As, Export as PDF). The page stores it and reports failures itself. |
 | `gridcraft:dirty` | app → page | `dirty`: unsaved changes appeared or went away |
 | `gridcraft:failed` | app → page | `error`: the app couldn't start |
+| `gridcraft:fontsNeeded` | app → page | `names` (fonts a workbook uses that nothing was supplied for), `fonts`: every font name the open workbooks use as `{ name, substitute, class, provided }`. Sent when the workbooks' fonts or the supplied faces change. |
+| `gridcraft:addFont` | page → app | `name`, `bytes` (`ArrayBuffer` or `Uint8Array`; TrueType/OpenType, not woff2), optional `bold`, `italic`, `index` (face of a `.ttc`; default the one named `name`): draw with this face. `name` is a font a workbook names (a real `ＭＳ Ｐゴシック`) or the family the substitution table names (`BIZ UDPGothic`); a face under the workbook's own name wins. Answered by `gridcraft:fontAdded { name }` or `gridcraft:fontFailed { name, error }`. |
+| `gridcraft:setFontMap` | page → app | `rules`: `[{ canon, patterns, to, class }]` replacing the built-in table of which family stands in for a font name (patterns are prefixes of names folded to NFKC, lower case, no spaces; `*` leads a substring pattern) |
+| `gridcraft:clearFonts` | page → app | forget every supplied face |
+
+A web build has no installed fonts and bundles none, so a Japanese workbook set in `ＭＳ Ｐゴシック`
+or `游明朝` is drawn in whatever the page supplies. Wait for `gridcraft:fontsNeeded`, fetch only the
+faces it lists, and send them with `gridcraft:addFont`.
 
 In host mode the app starts with an empty workbook instead of a sample, so the framing page
 should guard leaving the page while changes are unsaved. `&author=` names the user for the

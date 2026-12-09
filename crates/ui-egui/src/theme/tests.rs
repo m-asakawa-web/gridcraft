@@ -624,3 +624,95 @@ fn indic_faces_reach_fedora_and_flatpak_layouts() {
         }
     }
 }
+
+fn bound_for_test(names: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = [UI, UI_BOLD, CELL, CELL_BOLD, CELL_ITALIC, CELL_BOLD_ITALIC, SERIF, MONO].iter().map(|s| (*s).to_string()).collect();
+    v.extend(names.iter().flat_map(|n| [(false, false), (true, false), (false, true), (true, true)].map(|(b, i)| crate::fonts::role_key(n, b, i))));
+    v
+}
+
+#[test]
+/// A mincho (明朝) name takes the serif role when the host has no face for it; a gothic one the cell role.
+fn mincho_names_draw_in_the_serif_role() {
+    let _g = crate::fonts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::fonts::set_bound(bound_for_test(&[]));
+    for name in ["ＭＳ Ｐ明朝", "ＭＳ 明朝", "MS PMincho", "游明朝", "Yu Mincho", "HGS明朝E", "BIZ UDP明朝", "Times New Roman"] {
+        assert_eq!(cell_family(name, false, false), FontFamily::Name(SERIF.into()), "{name}");
+        assert_eq!(cell_family(name, true, false), FontFamily::Name(SERIF.into()), "{name} bold");
+    }
+    for name in ["ＭＳ Ｐゴシック", "ＭＳ ゴシック", "游ゴシック", "メイリオ", "HG丸ｺﾞｼｯｸM-PRO", "Calibri"] {
+        assert_eq!(cell_family(name, false, false), FontFamily::Name(CELL.into()), "{name}");
+    }
+    assert_eq!(cell_family("MS Gothic Mono", false, false), FontFamily::Name(MONO.into()));
+    // A sans face that mentions serif in its name stays sans.
+    assert_eq!(cell_family("Noto Sans Serif Display", false, false), FontFamily::Name(CELL.into()));
+}
+
+#[test]
+/// A face the host supplied is bound under the workbook's own font name, one family per role.
+fn a_supplied_face_is_bound_under_the_workbook_name() {
+    let _g = crate::fonts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _s = crate::font_supply::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::font_supply::clear_fonts();
+    crate::font_supply::reset_table();
+    crate::font_supply::add_font("BIZ UDPMincho", epaint_default_fonts::UBUNTU_LIGHT.to_vec(), Some(false), Some(false), None).unwrap();
+    let name = "ＭＳ Ｐ明朝".to_string();
+    let fonts = font_definitions_with_ea(Language::En, std::slice::from_ref(&name), &[]);
+    // The single face has to stand in for the bold and italic roles too.
+    for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+        let role = crate::fonts::role_key(&name, bold, italic);
+        assert!(crate::fonts::is_bound(&role), "{role} is bound");
+        let chain = fonts.families.get(&FontFamily::Name(role.clone().into())).expect("the family exists");
+        assert!(chain[0].starts_with("fnt-sup:"), "{role} leads with the supplied face, got {chain:?}");
+        assert!(chain.iter().all(|k| fonts.font_data.contains_key(k)), "no key without data");
+    }
+    assert!(crate::fonts::is_emboldened(&name, false), "bold is imitated from the regular face");
+    assert!(crate::fonts::is_slanted(&name, false), "italic is imitated from the regular face");
+    assert_eq!(cell_family(&name, false, false), FontFamily::Name(crate::fonts::role_key(&name, false, false).into()));
+    // A name with no supplied face is not bound.
+    let other = font_definitions_with_ea(Language::En, &["ＭＳ ゴシック".to_string()], &[]);
+    assert!(!other.families.keys().any(|f| matches!(f, FontFamily::Name(n) if n.starts_with("fnt:ＭＳ ゴシック"))));
+    crate::font_supply::clear_fonts();
+    crate::fonts::set_bound(bound_for_test(&[]));
+}
+
+#[test]
+/// A real font supplied under the workbook's font name wins over the table's substitute.
+fn a_real_supplied_font_wins_in_the_font_set() {
+    let _g = crate::fonts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _s = crate::font_supply::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::font_supply::clear_fonts();
+    crate::font_supply::reset_table();
+    crate::font_supply::add_font("BIZ UDPGothic", epaint_default_fonts::UBUNTU_LIGHT.to_vec(), Some(false), Some(false), None).unwrap();
+    crate::font_supply::add_font("MS PGothic", epaint_default_fonts::UBUNTU_LIGHT.to_vec(), Some(false), Some(false), None).unwrap();
+    let name = "ＭＳ Ｐゴシック".to_string();
+    let real_id = crate::font_supply::provision(&name).unwrap().faces[0].id;
+    let fonts = font_definitions_with_ea(Language::En, std::slice::from_ref(&name), &[]);
+    let chain = fonts.families.get(&FontFamily::Name(crate::fonts::role_key(&name, false, false).into())).expect("bound");
+    assert!(chain[0].ends_with(&format!(":{real_id}")), "the real face leads: {chain:?}");
+    crate::font_supply::clear_fonts();
+    crate::fonts::set_bound(bound_for_test(&[]));
+}
+
+#[test]
+/// The theme's East Asian font gives Japanese text to cells in a font with no such glyphs, after the family's own faces.
+fn the_east_asian_font_is_a_fallback_in_cell_families() {
+    let _g = crate::fonts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _s = crate::font_supply::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::font_supply::clear_fonts();
+    crate::font_supply::reset_table();
+    crate::font_supply::add_font("Noto Sans JP", epaint_default_fonts::UBUNTU_LIGHT.to_vec(), Some(false), Some(false), None).unwrap();
+    crate::font_supply::add_font("Noto Sans JP", epaint_default_fonts::UBUNTU_LIGHT.to_vec(), Some(true), Some(false), None).unwrap();
+    let fonts = font_definitions_with_ea(Language::En, &["Calibri".to_string()], &["游ゴシック".to_string()]);
+    let regular = fonts.families.get(&FontFamily::Name(CELL.into())).expect("cell family");
+    let bold = fonts.families.get(&FontFamily::Name(CELL_BOLD.into())).expect("bold cell family");
+    let sup = |chain: &Vec<String>| chain.iter().position(|k| k.starts_with("fnt-sup:")).expect("the East Asian face is in the chain");
+    assert!(sup(regular) > 0, "after the family's own first face");
+    assert_ne!(regular[sup(regular)], bold[sup(bold)], "the bold role gets the bold face");
+    assert!(fonts.families.get(&FontFamily::Name(SERIF.into())).is_some_and(|c| c.iter().any(|k| k.starts_with("fnt-sup:"))));
+    // Nothing is added when no face was supplied for the East Asian name.
+    crate::font_supply::clear_fonts();
+    let none = font_definitions_with_ea(Language::En, &["Calibri".to_string()], &["游ゴシック".to_string()]);
+    assert!(none.families.values().all(|c| c.iter().all(|k| !k.starts_with("fnt-sup:"))));
+    crate::fonts::set_bound(bound_for_test(&[]));
+}

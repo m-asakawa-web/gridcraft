@@ -317,27 +317,56 @@ pub fn file_function_name(name: &str) -> Option<String> {
 
 // ---------------------------------------------------------------- units
 
-/// Column width as stored in a file (characters including padding) → model width (px).
-pub fn col_width_to_px(w: f64) -> f32 {
+/// The maximum digit width, in pixels, of Calibri 11 (and Arial 10): what Excel measures a column
+/// in when the workbook's Normal font has no entry in [`gridcraft_model::font_names::max_digit_width`].
+pub const DEFAULT_MDW: u32 = 7;
+
+/// The maximum digit width of a workbook's Normal font, in pixels.
+pub fn normal_font_mdw(font: &gridcraft_model::Font) -> u32 {
+    gridcraft_model::font_names::max_digit_width(&font.name, font.size).unwrap_or(DEFAULT_MDW)
+}
+
+/// The default column width, in pixels, of a sheet with no `defaultColWidth`: Excel's
+/// `baseColWidth` of 8 characters plus 5 px of padding, rounded up to a multiple of 8 px.
+pub fn default_col_px(mdw: u32) -> f32 {
+    (((8 * mdw + 5) as f32) / 8.0).ceil() * 8.0
+}
+
+/// Column width as stored in a file (characters including padding) → model width (px), for a
+/// workbook whose Normal font has the maximum digit width `mdw`.
+pub fn col_width_to_px_mdw(w: f64, mdw: u32) -> f32 {
     if !w.is_finite() || w <= 0.0 {
         return 0.0;
     }
-    let w = w.min(255.0);
-    (((256.0 * w + (128.0f64 / 7.0).trunc()) / 256.0) * 7.0).trunc() as f32
+    let (w, mdw) = (w.min(255.0), f64::from(mdw.max(1)));
+    (((256.0 * w + (128.0f64 / mdw).trunc()) / 256.0) * mdw).trunc() as f32
 }
 
-/// Model width (px) → stored column width.
-pub fn px_to_col_width(px: f32) -> f64 {
+/// [`col_width_to_px_mdw`] for the default digit width (7 px).
+pub fn col_width_to_px(w: f64) -> f32 {
+    col_width_to_px_mdw(w, DEFAULT_MDW)
+}
+
+/// Model width (px) → stored column width, for the maximum digit width `mdw`.
+pub fn px_to_col_width_mdw(px: f32, mdw: u32) -> f64 {
+    let mdw = mdw.max(1);
+    let m = f64::from(mdw);
     let px = (px.max(0.0) as f64).round().min(1790.0);
-    let back = |w: f64| col_width_to_px(w) as f64;
-    let chars = if px > 12.0 { ((px - 5.0) / 7.0 * 100.0 + 0.5).trunc() / 100.0 } else { px / 12.0 };
-    let w = ((chars * 7.0 + 5.0) / 7.0 * 256.0).trunc() / 256.0;
+    let back = |w: f64| col_width_to_px_mdw(w, mdw) as f64;
+    let chars = if px > m + 5.0 { ((px - 5.0) / m * 100.0 + 0.5).trunc() / 100.0 } else { px / (m + 5.0) };
+    let w = ((chars * m + 5.0) / m * 256.0).trunc() / 256.0;
     if back(w) == px {
         return w;
     }
     // Smallest stored width that reads back as `px`.
-    let s = (px * 256.0 / 7.0 - 18.0).ceil().max(0.0);
+    let s = (px * 256.0 / m - (128.0 / m).trunc()).ceil().max(0.0);
     s / 256.0
+}
+
+/// [`px_to_col_width_mdw`] for the default digit width (7 px).
+#[cfg(test)]
+pub fn px_to_col_width(px: f32) -> f64 {
+    px_to_col_width_mdw(px, DEFAULT_MDW)
 }
 
 /// Row height in typographic points → model px.
@@ -380,6 +409,36 @@ mod tests {
         }
         assert_eq!(pt_to_px(15.0), 20.0);
         assert_eq!(px_to_pt(20.0), 15.0);
+    }
+
+    /// MS PGothic 11's digits are 8 px wide: Excel's default column there is 72 px, stored as 9.
+    #[test]
+    fn widths_follow_the_normal_fonts_digit_width() {
+        assert_eq!(default_col_px(7), 64.0);
+        assert_eq!(default_col_px(8), 72.0);
+        assert_eq!(col_width_to_px_mdw(9.0, 8), 72.0);
+        // A width made from pixels follows Excel's own rounding (9.00390625); one the file stored is kept as it was.
+        assert_eq!(col_width_to_px_mdw(px_to_col_width_mdw(72.0, 8), 8), 72.0);
+        // 2.625 characters (a narrow "kamio" column) is 21 px at 8 px per digit, not 18.
+        assert_eq!(col_width_to_px_mdw(2.625, 8), 21.0);
+        assert_eq!(col_width_to_px_mdw(2.625, 7), 18.0);
+        for mdw in [5, 6, 7, 8, 9, 10] {
+            for px in 0..800 {
+                assert_eq!(col_width_to_px_mdw(px_to_col_width_mdw(px as f32, mdw), mdw), px as f32, "px {px} mdw {mdw}");
+            }
+        }
+        // The default digit width is what the unsuffixed functions use.
+        for w in [0.0, 0.5, 1.0, 8.43, 9.140625, 36.7, 255.0] {
+            assert_eq!(col_width_to_px(w), col_width_to_px_mdw(w, DEFAULT_MDW));
+        }
+    }
+
+    #[test]
+    fn the_normal_font_decides_the_digit_width() {
+        let font = |name: &str, size: f32| gridcraft_model::Font { name: name.into(), size, ..Default::default() };
+        assert_eq!(normal_font_mdw(&font("ＭＳ Ｐゴシック", 11.0)), 8);
+        assert_eq!(normal_font_mdw(&font("Calibri", 11.0)), DEFAULT_MDW);
+        assert_eq!(normal_font_mdw(&font("Aptos Narrow", 11.0)), DEFAULT_MDW);
     }
 
     #[test]

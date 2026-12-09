@@ -8,6 +8,7 @@ pub mod b64;
 pub mod cell;
 mod cellmap;
 pub mod features;
+pub mod font_names;
 pub mod macros;
 pub mod paper;
 pub mod password;

@@ -58,6 +58,10 @@ pub struct Ctx<'a> {
     /// Whether GridCraft calculates a function, when the caller says: cell formulas wrapped by
     /// Google Sheets' export are then read as the formula inside (see [`crate::read_xlsx_with`]).
     pub known_function: Option<&'a dyn Fn(&str) -> bool>,
+    /// The maximum digit width, in pixels, of the workbook's Normal font: the unit Excel measures
+    /// a stored column width in (see [`crate::tables::normal_font_mdw`]). Set once the styles
+    /// are read; 7 (Calibri 11) until then.
+    pub mdw: u32,
     /// The code of the workbook's Python cells, from its Python part.
     pub python: crate::python_part::ScriptsIn,
     /// The current sheet's charts read from chart parts: (model chart id, chart part name). Their
@@ -431,6 +435,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         legacy_formulas: vec![],
         shared_formula_bytes: 0,
         known_function,
+        mdw: crate::tables::DEFAULT_MDW,
         python: Default::default(),
         chart_parts: vec![],
         cells: 0,
@@ -453,6 +458,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     wb.sheets.clear();
 
     read_workbook_styles(&mut cx, &mut wb, &wb_rels)?;
+    cx.mdw = crate::tables::normal_font_mdw(&cx.styles.get(StyleId::DEFAULT).font);
     read_shared_strings(&mut cx, &wb_rels)?;
 
     if let Some(r) = find_rel(&wb_rels, "person").cloned()

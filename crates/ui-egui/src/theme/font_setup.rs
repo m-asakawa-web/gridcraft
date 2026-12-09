@@ -2,6 +2,7 @@
 use super::Blob;
 use super::font_fallback::{load_fallback, load_preferred_arabic};
 use super::{Arc, Color32, FontData, FontDefinitions, FontFamily, FontId};
+use gridcraft_engine::model::font_names::FontClass;
 
 /// A font from the optional craft-fonts build input (`CRAFT_FONTS_DIR` at build time; see
 /// <https://github.com/storytold/craft-fonts> and its `docs/integration.md`). The slice is empty
@@ -81,17 +82,12 @@ pub fn cell_family(name: &str, bold: bool, italic: bool) -> FontFamily {
     if crate::fonts::is_bound(&role) {
         return FontFamily::Name(role.into());
     }
-    let lower = name.to_ascii_lowercase();
-    if lower.contains("courier") || lower.contains("mono") || lower.contains("consolas") {
-        return FontFamily::Name(MONO.into());
-    }
-    if lower.contains("times")
-        || lower.contains("georgia")
-        || lower.contains("cambria")
-        || lower.contains("serif") && !lower.contains("sans")
-        || lower.contains("garamond")
-    {
-        return FontFamily::Name(SERIF.into());
+    // A mincho (明朝) name is a serif face just as Times is; without a face of its own it takes the
+    // serif role rather than the sans-serif cell one.
+    match gridcraft_engine::model::font_names::classify_by_name(name) {
+        FontClass::Mono => return FontFamily::Name(MONO.into()),
+        FontClass::Mincho => return FontFamily::Name(SERIF.into()),
+        _ => {}
     }
     FontFamily::Name(
         match (bold, italic) {
@@ -486,11 +482,46 @@ pub fn pinned_font_definitions() -> FontDefinitions {
 /// installed, so cells set in them render with them; the rest fall back to the roles. The bound
 /// families are recorded in [`crate::fonts`] so [`cell_family`] only names a family egui has.
 pub fn font_definitions_with(language: crate::i18n::Language, used: &[String]) -> FontDefinitions {
-    let installed = crate::fonts::installed_among(used).into_iter().map(|family| {
-        let faces = crate::fonts::faces_of(&family);
-        (family, faces)
-    });
-    font_definitions_impl(language, installed.collect(), true)
+    font_definitions_with_ea(language, used, &[])
+}
+
+/// [`font_definitions_with`] that also binds what the host supplied (see [`crate::font_supply`])
+/// for the workbook fonts in `used` that are not installed, and draws East Asian text in every
+/// cell font with the faces supplied for the theme's East Asian fonts `ea`, which is what Excel
+/// does for a cell whose own font has no Japanese glyphs.
+pub fn font_definitions_with_ea(language: crate::i18n::Language, used: &[String], ea: &[String]) -> FontDefinitions {
+    let installed: Vec<(String, Vec<crate::fonts::Face>)> = crate::fonts::installed_among(used)
+        .into_iter()
+        .map(|family| {
+            let faces = crate::fonts::faces_of(&family);
+            (family, faces)
+        })
+        .collect();
+    let installed_names: Vec<&str> = installed.iter().map(|(n, _)| n.as_str()).collect();
+    let supply = SupplyPlan::new(used, ea, &installed_names);
+    font_definitions_impl_with(language, installed, true, &supply)
+}
+
+/// The host-supplied faces to bind into one font set.
+#[derive(Default)]
+pub(super) struct SupplyPlan {
+    /// Workbook font name → the faces supplied for it.
+    bound: Vec<(String, Vec<crate::font_supply::SuppliedFont>)>,
+    /// The faces supplied for the East Asian fonts, in preference order.
+    ea: Vec<Vec<crate::font_supply::SuppliedFont>>,
+}
+
+impl SupplyPlan {
+    pub(super) fn new(used: &[String], ea: &[String], installed: &[&str]) -> Self {
+        let mut seen = std::collections::HashSet::new();
+        let bound = used
+            .iter()
+            .filter(|name| !installed.contains(&name.as_str()) && seen.insert(name.as_str()))
+            .filter_map(|name| crate::font_supply::provision(name).map(|p| (name.clone(), p.faces)))
+            .collect();
+        let ea = ea.iter().filter_map(|name| crate::font_supply::provision(name).map(|p| p.faces)).collect();
+        Self { bound, ea }
+    }
 }
 
 /// Builds the role font chains, script fallbacks, installed workbook fonts and optional craft-font faces, drops unparseable data and records which families were bound.
@@ -498,6 +529,16 @@ pub(super) fn font_definitions_impl(
     language: crate::i18n::Language,
     installed: Vec<(String, Vec<crate::fonts::Face>)>,
     system: bool,
+) -> FontDefinitions {
+    font_definitions_impl_with(language, installed, system, &SupplyPlan::default())
+}
+
+/// [`font_definitions_impl`] with host-supplied faces.
+pub(super) fn font_definitions_impl_with(
+    language: crate::i18n::Language,
+    installed: Vec<(String, Vec<crate::fonts::Face>)>,
+    system: bool,
+    supply: &SupplyPlan,
 ) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let base_prop: Vec<String> = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
@@ -536,6 +577,12 @@ pub(super) fn font_definitions_impl(
     for (family, faces) in installed {
         bound.extend(crate::fonts::bind_faces(&mut fonts, &family, &faces));
     }
+    // Faces the host supplied for workbook fonts that are not installed (a real font beats the
+    // table's substitute: see `font_supply::provision`).
+    for (family, faces) in &supply.bound {
+        bound.extend(crate::fonts::bind_supplied(&mut fonts, family, faces));
+    }
+    add_east_asian_faces(&mut fonts, &supply.ea, &fallback);
     // The optional craft-fonts faces go at the very end of every family: a system or bundled face
     // that has the script keeps its glyph shapes, while the permitted OFL faces cover scripts and
     // symbols the host image lacks (Japanese, Korean, Thai, Arabic, Georgian and the UI symbols).
@@ -600,6 +647,41 @@ fn build_role_chain(
     chain.extend(fallback.iter().cloned());
     chain.retain(|k| fonts.font_data.contains_key(k));
     chain
+}
+
+/// Whether a cell-role family draws bold text: the built-in bold roles and the bound `fnt:` ones.
+fn role_is_bold(role: &str) -> bool {
+    role == CELL_BOLD || role == CELL_BOLD_ITALIC || role.ends_with(":bn") || role.ends_with(":bi")
+}
+
+/// Lets every cell family draw Japanese text with the faces supplied for the theme's East Asian
+/// fonts: Excel falls back to them for the glyphs the cell's own font lacks, so a Calibri cell
+/// holding Japanese shows 游ゴシック or ＭＳ Ｐゴシック, not tofu or whatever came last. The face goes
+/// before the script fallbacks, after the family's own faces (a font that has the glyph keeps it).
+fn add_east_asian_faces(fonts: &mut FontDefinitions, ea: &[Vec<crate::font_supply::SuppliedFont>], fallback: &[String]) {
+    if ea.is_empty() {
+        return;
+    }
+    let roles: Vec<FontFamily> = fonts
+        .families
+        .keys()
+        .filter(|f| matches!(f, FontFamily::Name(n) if [CELL, CELL_BOLD, CELL_ITALIC, CELL_BOLD_ITALIC, SERIF, MONO].contains(&&**n) || n.starts_with("fnt:")))
+        .cloned()
+        .collect();
+    for faces in ea {
+        for family in &roles {
+            let FontFamily::Name(role) = family else { continue };
+            let bold = role_is_bold(role);
+            let Some(face) = crate::fonts::pick_supplied_for(faces, bold) else { continue };
+            let key = crate::fonts::add_supplied_data(fonts, face);
+            if let Some(chain) = fonts.families.get_mut(family)
+                && !chain.contains(&key)
+            {
+                let at = chain.iter().position(|k| fallback.contains(k)).unwrap_or(chain.len());
+                chain.insert(at, key);
+            }
+        }
+    }
 }
 
 /// Inserts the loaded cell face before the script fallbacks of the interface families, so the
