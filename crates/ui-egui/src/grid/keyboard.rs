@@ -51,7 +51,8 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
     // Alt shortcuts type their character too on Windows and Linux (Alt+= sends Text("=")): once
     // a shortcut ran, that text must not start an edit over what it just did.
     let mut shortcut_ran = false;
-    for ev in events {
+    let mut events = events.into_iter();
+    while let Some(ev) = events.next() {
         // IME events are handled outside the match to keep this loop's complexity down. Any
         // non-commit IME event (preedit, delete-surrounding) falls through to `_ => {}` below.
         if handle_ime_commit(app, &ev, shortcut_pressed, shortcut_ran) {
@@ -78,7 +79,9 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
             // checkbox (#1951).
             egui::Event::Text(text) if text == " " && is_checkbox(sh, app) => {}
             egui::Event::Text(text) if text.chars().all(|c| !c.is_control()) && !text.is_empty() => {
-                seed_editor(app, text);
+                // Keys typed faster than a frame arrive together: the editor opens with all of
+                // them, not just the first (the rest used to be dropped with the frame).
+                seed_editor(app, text + &typed_burst(&mut events));
                 return;
             }
             egui::Event::Key { key, physical_key, pressed: true, modifiers: m, .. } => {
@@ -168,6 +171,43 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
             _ => {}
         }
     }
+}
+
+/// The text typed right after the key that opens the editor, in the same frame: each further
+/// `Text`, skipping the presses and releases of the keys that typed it. It stops at the first key
+/// that does something besides typing (Enter, Tab, Escape, an arrow, Backspace, Delete, Home, End,
+/// Page Up or Down, or any key with Ctrl, Cmd or Alt) and at anything else that is not typing.
+fn typed_burst(events: &mut impl Iterator<Item = egui::Event>) -> String {
+    use egui::Key;
+    let mut more = String::new();
+    for ev in events {
+        match ev {
+            egui::Event::Text(t) if !t.is_empty() && t.chars().all(|c| !c.is_control()) => more.push_str(&t),
+            egui::Event::Key { pressed: false, .. } => {}
+            egui::Event::Key { key, modifiers: m, .. }
+                if !m.command
+                    && !m.ctrl
+                    && !m.alt
+                    && !matches!(
+                        key,
+                        Key::Enter
+                            | Key::Tab
+                            | Key::Escape
+                            | Key::ArrowUp
+                            | Key::ArrowDown
+                            | Key::ArrowLeft
+                            | Key::ArrowRight
+                            | Key::Backspace
+                            | Key::Delete
+                            | Key::Home
+                            | Key::End
+                            | Key::PageUp
+                            | Key::PageDown
+                    ) => {}
+            _ => break,
+        }
+    }
+    more
 }
 
 /// Open the in-cell editor with typed or committed text and put the caret after it.
