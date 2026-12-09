@@ -286,6 +286,17 @@ fn dates_and_times() {
 }
 
 #[test]
+fn japanese_weekday_codes() {
+    assert_eq!(f("yyyy\"年\"m\"月\"d\"日\" (aaa)", 46350.0), "2026年11月24日 (火)");
+    assert_eq!(f("aaa", 46302.0), "水");
+    assert_eq!(f("aaaa", 46302.0), "水曜日");
+    assert_eq!(f("AAA", 46302.0), "水");
+    // am/pm and a/p keep their meaning.
+    assert_eq!(f("h AM/PM", 46302.5), "12 PM");
+    assert_eq!(f("h a/p", 46302.25), "6 a");
+}
+
+#[test]
 fn time_formats() {
     assert_eq!(f("yyyy-mm-dd hh:mm:ss", 46302.5), "2026-10-07 12:00:00");
     assert_eq!(f("h:mm AM/PM", 0.75), "6:00 PM");

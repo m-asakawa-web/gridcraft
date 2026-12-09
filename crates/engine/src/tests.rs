@@ -2278,6 +2278,29 @@ fn open_grows_default_height_rows_to_their_font() {
 }
 
 #[test]
+fn open_keeps_stored_heights_and_never_grows_rows_for_wrapped_text() {
+    let mut wb = gridcraft_model::Workbook::new();
+    let wrap = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |s| s.align.wrap = true);
+    let long = "a long sentence that wraps over several lines in a narrow column";
+    let sh = wb.sheet_mut(0).unwrap();
+    for row in [1u32, 3] {
+        sh.set_value(CellRef::new(row, 0), Value::text(long));
+        sh.set_style(CellRef::new(row, 0), wrap);
+    }
+    // Row 2 (0-based 1): the file stores a height, not set by hand. Row 4 (3): it stores none.
+    let e = sh.rows.entry(1).or_default();
+    e.size = Some(36.0);
+    e.custom = false;
+    let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+    let default_h = gridcraft_model::Workbook::new().active().unwrap().row_height(0);
+    let mut s = Session::new();
+    s.execute("file.open", json!({"name": "wrap.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.row_height(1), 36.0, "a stored height is kept as it is");
+    assert_eq!(sh.row_height(3), default_h, "no stored height: the default, wrapped text does not grow it");
+}
+
+#[test]
 fn line_breaks_grow_a_row_only_when_the_cell_wraps() {
     // Excel: a cell holding "a\nb" with Wrap Text off displays on one line and AutoFit gives a
     // one-line row; with Wrap Text on it gets one line per break.

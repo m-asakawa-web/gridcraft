@@ -99,10 +99,10 @@ pub fn open_bytes_with(name: &str, bytes: &[u8], password: Option<&str>, csv_as_
     Ok((wb, warnings))
 }
 
-/// Excel auto-fits rows to their tallest font when opening a file: rows without a user-set
-/// height grow to fit their content. Rows the file made taller keep their height — our
-/// line-height estimate can differ from Excel's, and shrinking files that already look
-/// right would be a visible regression. Custom-height rows are left alone entirely.
+/// Rows without a height in the file grow to fit a bigger font when it is opened; wrapped text
+/// does not make them taller (Excel opens them at the default height too). A row the file gave a
+/// height (`ht`, custom or not) is left exactly as stored: our line-height estimate differs from
+/// Excel's, and wrapped text in a narrow column once made one such row several times too tall.
 fn fit_imported_rows(wb: &mut Workbook) {
     // The whole pass shares one budget of merge comparisons: later sheets keep their heights once it is spent.
     let mut left = crate::cmd::MERGE_FIT_WORK;
@@ -112,9 +112,12 @@ fn fit_imported_rows(wb: &mut Workbook) {
         rows.sort_unstable();
         rows.dedup();
         // One sweep over the sheet's merges for all of its rows, in ascending order.
-        let mut sweep = crate::cmd::MergeSweep::new(left);
+        let mut sweep = crate::cmd::MergeSweep::new(left).ignoring_wrap();
         for row in rows {
             let before = wb.sheet(si).and_then(|sh| sh.rows.get(&row)).and_then(|i| i.size);
+            if before.is_some() {
+                continue;
+            }
             crate::cmd::fit_row_height(wb, si, row, &mut sweep);
             let Some(before) = before else { continue };
             let after = wb.sheet(si).and_then(|sh| sh.rows.get(&row)).and_then(|i| i.size);

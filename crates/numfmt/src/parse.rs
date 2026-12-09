@@ -26,6 +26,8 @@ pub(crate) enum DatePart {
     Era(u8),
     /// `e`, `ee`: the year of the Japanese era. Shown as the four-digit year outside a Japanese locale.
     EraYear(u8),
+    /// `aaa` (`火`) and `aaaa` (`火曜日`): the Japanese weekday, whatever the section's locale.
+    JaWeekday(u8),
 }
 
 impl DatePart {
@@ -35,7 +37,7 @@ impl DatePart {
     }
 
     pub(crate) fn is_calendar(self) -> bool {
-        matches!(self, DatePart::Year(_) | DatePart::Month(_) | DatePart::Day(_) | DatePart::Era(_) | DatePart::EraYear(_))
+        matches!(self, DatePart::Year(_) | DatePart::Month(_) | DatePart::Day(_) | DatePart::Era(_) | DatePart::EraYear(_) | DatePart::JaWeekday(_))
     }
 }
 
@@ -435,6 +437,17 @@ fn tokenize(src: &str) -> Raw {
                 let p = cs.get(i + 2).copied().unwrap_or('P');
                 toks.push(Tok::Date(DatePart::AP(c, p)));
                 i += 3;
+                continue;
+            }
+            // `aaa` / `aaaa`: the Japanese weekday (Excel's Japanese codes). Checked after
+            // `am/pm` and `a/p`; one or two `a` stay literal text, as before.
+            'A' | 'a' if (0..3).all(|k| cs.get(i + k).is_some_and(|d| d.eq_ignore_ascii_case(&'a'))) => {
+                let mut n = 0usize;
+                while cs.get(i + n).is_some_and(|d| d.eq_ignore_ascii_case(&'a')) {
+                    n += 1;
+                }
+                toks.push(Tok::Date(DatePart::JaWeekday(n.min(255) as u8)));
+                i += n;
                 continue;
             }
             'g' | 'G' => {

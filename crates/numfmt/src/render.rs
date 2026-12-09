@@ -174,6 +174,12 @@ pub(crate) fn render_date(sec: &Section, v: f64, sys: DateSystem) -> Option<Out>
                             text.push_str("曜日");
                         }
                     }
+                    DatePart::JaWeekday(n) => {
+                        text.push_str(crate::locale::JA_WEEKDAYS.get(dt.weekday as usize).copied().unwrap_or(""));
+                        if n >= 4 {
+                            text.push_str("曜日");
+                        }
+                    }
                     DatePart::Day(n) => match n {
                         1 | 2 => push_padded(text, date.day as i64, n),
                         3 => text.push_str(date.day_short),

@@ -20,6 +20,7 @@ mod google_sheets_dummy;
 mod ink_roundtrip;
 mod limits;
 mod literal_category_roundtrip;
+mod frozen_origin;
 mod locale_numfmt;
 mod malformed;
 mod multilevel_category_roundtrip;

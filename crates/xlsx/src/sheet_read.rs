@@ -556,8 +556,19 @@ fn apply_craft_view(v: &craft_xlsx::SheetView, sheet: &mut Sheet) {
     let mut active_pane = None;
     if let Some(p) = &v.pane {
         if matches!(p.state.as_deref(), Some("frozen" | "frozenSplit")) {
-            let cols = p.x_split.unwrap_or(0.0).clamp(0.0, (MAX_COLS - 1) as f64) as u32;
+            let mut cols = p.x_split.unwrap_or(0.0).clamp(0.0, (MAX_COLS - 1) as f64) as u32;
             let rows = p.y_split.unwrap_or(0.0).clamp(0.0, (MAX_ROWS - 1) as f64) as u32;
+            // The sheet view's `topLeftCell` is where the frozen part starts: a file saved with the
+            // left columns scrolled away (`topLeftCell="B1"`, `xSplit="1"`) freezes column B and
+            // shows no A. The model freezes from the first column, so the columns scrolled away
+            // are hidden and counted in the frozen part.
+            let origin_col = sheet.view_top_left.col;
+            if cols > 0 && origin_col > 0 && origin_col < 256 {
+                for c in 0..origin_col {
+                    sheet.cols.entry(c).or_default().hidden = true;
+                }
+                cols += origin_col;
+            }
             if rows > 0 || cols > 0 {
                 sheet.freeze = Some((rows, cols));
                 if let Some(c) = p.top_left_cell.as_deref().and_then(CellRef::parse) {

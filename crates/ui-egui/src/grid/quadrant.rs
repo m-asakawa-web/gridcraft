@@ -358,9 +358,11 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     let ppp = p.ctx().pixels_per_point();
     let bold_dx = |size: f32| if embolden { (size / 36.0).max(1.0 / ppp) } else { 0.0 };
     // Digits fit by the cell's own font and size, not the default 11pt (9pt marks in narrow columns).
-    let char_w = p.layout_no_wrap("0".to_string(), font.clone(), Color32::PLACEHOLDER).size().x.max(1.0);
     let avail_w = rect.right() - text_left;
-    let (mut text, ncolor, numeric, fill_char) = display_text(wb, sh, c, &v, st, avail_w / z.max(0.1) * z, char_w);
+    // General numbers fit by Excel's own measure, not by the fallback font's wider digits: a column
+    // holds as many digits as its width says (7 px of an 11 pt digit, scaled to the cell's size).
+    let text_w = |t: &str| t.chars().count() as f32 * 7.0 * (st.font.size / 11.0) * z;
+    let (mut text, ncolor, numeric, fill_char) = display_text(wb, sh, c, &v, st, avail_w - 2.0 * 2.5 * z, &text_w);
     if sh.show_formulas && sh.cell(c).is_some_and(|cell| cell.formula.is_some()) {
         text = crate::formula_locale::display(&text, crate::i18n::current(p.ctx()).formula_locale(), wb, si);
     }
@@ -382,16 +384,31 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     let indent = st.align.indent as f32 * 9.0 * z;
     let pad = 2.5 * z;
     let rotated = st.align.rotation != 0 && st.align.rotation != 255;
+    // Vertical text (textRotation 255): one character a line, each upright, stacked downward.
+    let stacked = st.align.rotation == 255;
+    if stacked {
+        text = text.chars().filter(|&ch| ch != '\n' && ch != '\r').map(String::from).collect::<Vec<_>>().join("\n");
+    }
     // Rotated text wraps along its own direction (below), not across the column width.
-    if !rotated && (st.align.wrap || st.align.h == HAlign::Justify) {
-        let wrap_w = (rect.width() - 2.0 * pad - indent).max(4.0);
+    if !rotated && (stacked || st.align.wrap || st.align.h == HAlign::Justify) {
+        let wrap_w = if stacked { f32::INFINITY } else { (rect.width() - 2.0 * pad - indent).max(4.0) };
         let mut job = cell_job(text.clone(), font.clone(), color, wrap_w, slant);
         job.direction = direction;
         job.halign_min_is_start = false;
-        job.halign = match painted_halign(halign, geo.rtl) {
-            HAlign::Center | HAlign::CenterAcross => egui::Align::Center,
-            HAlign::Right => egui::Align::RIGHT,
-            _ => egui::Align::LEFT,
+        if stacked {
+            // Excel stacks upright characters tight: a line is the font size plus a little.
+            for sec in &mut job.sections {
+                sec.format.line_height = Some(size * 1.15);
+            }
+        }
+        job.halign = if stacked {
+            egui::Align::Center
+        } else {
+            match painted_halign(halign, geo.rtl) {
+                HAlign::Center | HAlign::CenterAcross => egui::Align::Center,
+                HAlign::Right => egui::Align::RIGHT,
+                _ => egui::Align::LEFT,
+            }
         };
         let galley = p.layout_job(job);
         let x = match halign {
@@ -425,7 +442,10 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     let mut galley = layout(first_line.clone());
     let mut w = galley.size().x;
     // Numbers and dates never overflow: they show #### when too narrow.
-    let hashed = !shrunk && (numeric || matches!(v, Value::Number(_))) && w > avail_w - 2.0 * pad && st.align.h != HAlign::Fill;
+    // A General number that display_text fitted by Excel's measure is not hashed again by the
+    // fallback font's width; its ### (nothing fitted) still is.
+    let general_fit = st.num_fmt.as_str() == "General" && matches!(v, Value::Number(_)) && !first_line.starts_with('#');
+    let hashed = !shrunk && !general_fit && (numeric || matches!(v, Value::Number(_))) && w > avail_w - 2.0 * pad && st.align.h != HAlign::Fill;
     if hashed {
         // Measured on `#` itself: it is wider than `0` in some fonts, and #### must fit its cell.
         let hash_w = p.layout_no_wrap("#".to_string(), font.clone(), color).size().x.max(1.0);

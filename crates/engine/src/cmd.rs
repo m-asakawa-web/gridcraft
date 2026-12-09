@@ -783,6 +783,8 @@ pub(crate) struct MergeSweep {
     next: usize,
     active: Vec<gridcraft_core::RangeRef>,
     budget: usize,
+    /// Whether wrapped text makes a row taller. Off for a file just opened: only a bigger font does.
+    wrap: bool,
     /// The first row was answered by a plain scan: a pass that fits one row never pays for a sort.
     scanned: bool,
 }
@@ -792,7 +794,13 @@ impl MergeSweep {
     /// [`MergeSweep::left`] of the previous sheet's sweep into the next). Every call to
     /// [`MergeSweep::at`] must pass that same sheet.
     pub(crate) fn new(budget: usize) -> Self {
-        Self { by_start: None, next: 0, active: Vec::new(), budget, scanned: false }
+        Self { by_start: None, next: 0, active: Vec::new(), budget, wrap: true, scanned: false }
+    }
+
+    /// This sweep's fits ignore wrapped text (a file just opened keeps one line a row).
+    pub(crate) fn ignoring_wrap(mut self) -> Self {
+        self.wrap = false;
+        self
     }
 
     /// Comparisons left for the rest of the pass.
@@ -859,9 +867,10 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
     }
     let default = sh.default_row_height;
     // Fast path: rows of default-size, unwrapped content keep the default height.
+    let wraps = sweep.wrap;
     let plain = sh.cells.row(row, 0, gridcraft_core::MAX_COLS - 1).all(|(_, cell)| {
         let st = wb.styles.get(cell.style);
-        st.font.size <= gridcraft_model::DEFAULT_FONT_SIZE && !st.align.wrap
+        st.font.size <= gridcraft_model::DEFAULT_FONT_SIZE && !(wraps && st.align.wrap)
     });
     if plain {
         if sh.rows.get(&row).is_some_and(|i| i.size.is_some())
@@ -903,7 +912,7 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
         if !cell.value.is_empty() || cell.formula.is_some() {
             // Only a wrapping cell is laid out over several lines: each explicit line break
             // starts one, and each line folds at the column width.
-            if st.align.wrap {
+            if st.align.wrap && sweep.wrap {
                 let text = crate::display::cell_text(wb, sh, CellRef::new(row, c));
                 let w = sh.col_width(c).max(1.0) - 6.0;
                 lines = text.lines().map(|l| wrapped_line_count(l, w.max(1.0), size, st.font.bold)).sum::<f32>().max(1.0);
