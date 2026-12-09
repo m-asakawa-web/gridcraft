@@ -219,7 +219,9 @@ fn excel_authored_python_cells_are_read_as_python() {
     assert_eq!(b1.code, "df = xl(\"C1:C3\", headers=True)\ndf.describe()", "a parameter is put back as its reference");
     assert!(b1.object);
     assert_eq!(v(&s, "B1"), Value::text("DataFrame"));
-    // Saved by GridCraft, the code goes back into a Python part, the reference as text.
+    // Saved by GridCraft's own writer (not over the opened file, which keeps its Python part as
+    // it was), the code goes back into a Python part, the reference as text.
+    s.doc_mut().unwrap().source = None;
     let again = save(&mut s, "xlsx");
     assert!(part(&again, "xl/python.xml").contains("<code>df = xl(\"C1:C3\", headers=True)\ndf.describe()</code>"));
     // The string-literal form (other applications, files GridCraft wrote before) still reads.

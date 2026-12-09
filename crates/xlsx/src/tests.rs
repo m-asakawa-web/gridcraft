@@ -24,6 +24,7 @@ mod limits;
 mod literal_category_roundtrip;
 mod frozen_origin;
 mod locale_numfmt;
+mod lossless;
 mod malformed;
 mod multilevel_category_roundtrip;
 mod note_box;
