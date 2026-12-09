@@ -1303,6 +1303,7 @@ mod tests {
             sheet_exts_dropped: vec![],
             known_function: None,
             mdw: crate::tables::DEFAULT_MDW,
+            theme_line_widths: crate::theme::DEFAULT_LINE_WIDTHS,
             python: Default::default(),
             chart_parts: vec![],
             cells: 0,

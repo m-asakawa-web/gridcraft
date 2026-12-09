@@ -248,7 +248,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                     }
                 }
                 "sp" | "cxnSp" => {
-                    if let Some(s) = read_shape(obj, anchor) {
+                    if let Some(s) = read_shape(obj, anchor, &cx.theme_line_widths) {
                         let id = cx.next_object_id();
                         sheet.shapes.push(Shape { id, ..s });
                     }
@@ -261,7 +261,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
     Ok(())
 }
 
-fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
+fn read_shape(obj: &El, anchor: Anchor, line_widths: &[f32; 3]) -> Option<Shape> {
     let sp = obj.child("spPr")?;
     if let Some(shape) = ink::read(obj, anchor) {
         return Some(shape);
@@ -323,11 +323,41 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
             math: Default::default(),
         });
     }
-    let fill = sp.child("solidFill").and_then(dml_color).unwrap_or_default();
-    let line = ln.and_then(|l| l.child("solidFill")).and_then(dml_color).unwrap_or_default();
+    // The shape's style (`xdr:style`) stands in for a fill or outline the shape does not set:
+    // `fillRef idx="0"` / `lnRef idx="0"` is none, 1..3 the theme's styles in the colour given.
+    let style = obj.child("style");
+    let style_ref = |name: &str| style.and_then(|st| st.child(name)).map(|r| (r.attr("idx").and_then(|i| i.trim().parse::<usize>().ok()).unwrap_or(0), dml_color(r)));
+    let fill = match sp.child("solidFill").and_then(dml_color) {
+        Some(c) => c,
+        None if sp.child("noFill").is_none() && sp.child("gradFill").is_none() && sp.child("pattFill").is_none() => {
+            style_ref("fillRef").filter(|(i, _)| *i >= 1).and_then(|(_, c)| c).unwrap_or_default()
+        }
+        None => Color::default(),
+    };
+    let line_ref = style_ref("lnRef");
+    let line = ln
+        .and_then(|l| l.child("solidFill"))
+        .and_then(dml_color)
+        .or_else(|| line_ref.filter(|(i, _)| *i >= 1).and_then(|(_, c)| c))
+        .unwrap_or_default();
     let text = tb.map(|tb| if has_math { math_body_text(tb) } else { body_text(tb) }).unwrap_or_default();
     let mut format = read_text_format(obj.child("txBody"));
-    format.no_line = ln.is_some_and(|l| l.child("noFill").is_some());
+    format.no_line = ln.is_some_and(|l| l.child("noFill").is_some()) || (ln.is_none_or(|l| l.child("solidFill").is_none()) && line_ref.is_some_and(|(i, _)| i == 0));
+    // Width: the outline's own, else the theme line style the style names. The default hairline
+    // (0.75 pt) is `None`.
+    format.line_width = ln
+        .and_then(|l| l.attr_f64("w"))
+        .filter(|w| w.is_finite() && *w >= 0.0)
+        .map(|w| (w / 12700.0).min(100.0) as f32)
+        .or_else(|| line_ref.and_then(|(i, _)| i.checked_sub(1)).and_then(|i| line_widths.get(i).copied()))
+        .filter(|w| (w - 0.75).abs() > 0.001);
+    if gridcraft_model::Callout::is_callout(prst) {
+        format.callout = Some(read_callout(prst, sp.child("prstGeom")));
+        // Excel's default text insets (0.1" left and right, 0.05" top and bottom).
+        if format.insets.is_none() {
+            format.insets = Some([9.6, 4.8, 9.6, 4.8]);
+        }
+    }
     let rotation = sp
         .child("xfrm")
         .and_then(|x| x.attr("rot"))
@@ -337,12 +367,37 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
     Some(Shape { id: 0, kind, anchor, fill, line, text, format, rotation, math: Default::default() })
 }
 
+/// A callout preset's adjust values (`a:avLst/a:gd name="adjN" fmla="val V"`), in order; one the
+/// file leaves out (between ones it sets) is left non-finite, so the preset's default applies.
+fn read_callout(prst: &str, geom: Option<&El>) -> gridcraft_model::Callout {
+    let mut adj: Vec<f64> = Vec::new();
+    for gd in geom.and_then(|g| g.child("avLst")).into_iter().flat_map(|l| l.kids("gd")) {
+        let Some(n) = gd.attr("name").and_then(|n| n.strip_prefix("adj")).and_then(|n| if n.is_empty() { Some(1) } else { n.parse::<usize>().ok() }) else { continue };
+        if !(1..=8).contains(&n) {
+            continue;
+        }
+        let Some(v) = gd.attr("fmla").and_then(|f| f.trim().strip_prefix("val")).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite()) else { continue };
+        if adj.len() < n {
+            adj.resize(n, f64::NAN);
+        }
+        adj[n - 1] = v;
+    }
+    gridcraft_model::Callout { prst: prst.to_string(), adj }
+}
+
 /// A shape's text formatting: vertical anchor (`a:bodyPr anchor`), the first paragraph's
 /// alignment and direction (`a:pPr algn`, `rtl`) and the first run's properties (`a:rPr`: size,
 /// bold, italic, fill, outline, `a:latin` typeface).
 fn read_text_format(body: Option<&El>) -> ShapeFormat {
     let mut f = ShapeFormat::default();
     let Some(body) = body else { return f };
+    // Insets the file sets itself (EMU); a missing one is Excel's default.
+    if let Some(b) = body.child("bodyPr")
+        && ["lIns", "tIns", "rIns", "bIns"].iter().any(|k| b.attr(k).is_some())
+    {
+        let ins = |k: &str, def: f64| b.attr_f64(k).filter(|v| v.is_finite() && *v >= 0.0).map_or(def, |v| v.min(10_000_000.0)) / EMU_PER_PX;
+        f.insets = Some([ins("lIns", 91440.0) as f32, ins("tIns", 45720.0) as f32, ins("rIns", 91440.0) as f32, ins("bIns", 45720.0) as f32]);
+    }
     f.anchor = body.child("bodyPr").and_then(|b| b.attr("anchor")).map(|a| match a {
         "ctr" => ShapeTextAnchor::Middle,
         "b" => ShapeTextAnchor::Bottom,
@@ -723,11 +778,24 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     };
     let _ = write!(
         s,
-        "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>",
+        "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}",
         id - 1,
         if tx { " txBox=\"1\"" } else { "" },
         xfrm_rot(&sh.anchor, "a:xfrm", sh.rotation)
     );
+    // A callout keeps its preset and adjust values (the tail's tip).
+    match sh.format.callout.as_ref().filter(|c| gridcraft_model::Callout::is_callout(&c.prst)) {
+        Some(c) => {
+            let _ = write!(s, "<a:prstGeom prst=\"{}\"><a:avLst>", esc_attr(&c.prst));
+            for (i, v) in c.adj.iter().enumerate().filter(|(_, v)| v.is_finite()) {
+                let _ = write!(s, "<a:gd name=\"adj{}\" fmla=\"val {}\"/>", i + 1, v.round() as i64);
+            }
+            s.push_str("</a:avLst></a:prstGeom>");
+        }
+        None => {
+            let _ = write!(s, "<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>");
+        }
+    }
     if let Some(c) = srgb(&sh.fill, theme) {
         let _ = write!(s, "<a:solidFill>{c}</a:solidFill>");
     }
@@ -735,7 +803,8 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     if sh.format.no_line {
         s.push_str("<a:ln><a:noFill/></a:ln>");
     } else if line_c.is_some() || sh.kind == ShapeKind::Arrow {
-        s.push_str("<a:ln w=\"9525\">");
+        let w = sh.format.line_width.filter(|w| w.is_finite()).map_or(9525, |pt| (pt.clamp(0.0, 100.0) * 12700.0).round() as i64);
+        let _ = write!(s, "<a:ln w=\"{w}\">");
         match line_c {
             Some(c) => {
                 let _ = write!(s, "<a:solidFill>{c}</a:solidFill>");
@@ -758,6 +827,11 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
             None if sh.kind == ShapeKind::TextBox => " anchor=\"t\"",
             None => "",
         };
+        let ins = f.insets.map_or(String::new(), |v| {
+            let emu = |px: f32| if px.is_finite() { (f64::from(px.max(0.0)) * EMU_PER_PX).round() as i64 } else { 0 };
+            format!(" lIns=\"{}\" tIns=\"{}\" rIns=\"{}\" bIns=\"{}\"", emu(v[0]), emu(v[1]), emu(v[2]), emu(v[3]))
+        });
+        let anchor = format!("{ins}{anchor}");
         if sh.kind == ShapeKind::WordArt {
             // Our WordArt marker: a (non-warping) text warp, which the reader maps back to WordArt.
             let _ = write!(

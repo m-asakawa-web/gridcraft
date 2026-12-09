@@ -86,6 +86,27 @@ const BUILTIN: &[(&str, &[&str], &str, FontClass)] = &[
         "Zen Maru Gothic",
         FontClass::Rounded,
     ),
+    // Heavy mincho faces (HG明朝E, HG創英プレゼンスEB): the mincho substitute's bold face, see
+    // [`draws_bold`].
+    (
+        "hg-mincho-e",
+        &[
+            "HG明朝E",
+            "HGP明朝E",
+            "HGS明朝E",
+            "HG創英プレゼンスEB",
+            "HGP創英プレゼンスEB",
+            "HGS創英プレゼンスEB",
+            "HGMinchoE",
+            "HGPMinchoE",
+            "HGSMinchoE",
+            "HGSoeiPresenceEB",
+            "HGPSoeiPresenceEB",
+            "HGSSoeiPresenceEB",
+        ],
+        "BIZ UDPMincho",
+        FontClass::Mincho,
+    ),
     (
         "hg-display-gothic",
         &[
@@ -98,6 +119,12 @@ const BUILTIN: &[(&str, &[&str], &str, FontClass)] = &[
             "HGSoeiKakugothicUB",
             "HGPSoeiKakugothicUB",
             "HGSSoeiKakugothicUB",
+            "HG創英角ポップ体",
+            "HGP創英角ポップ体",
+            "HGS創英角ポップ体",
+            "HGSoeiKakupoptai",
+            "HGPSoeiKakupoptai",
+            "HGSSoeiKakupoptai",
         ],
         "Dela Gothic One",
         FontClass::Display,
@@ -253,6 +280,30 @@ pub fn max_digit_width(name: &str, size_pt: f32) -> Option<u32> {
     }
 }
 
+/// Whether `name` is a heavy face (HG明朝E, HG創英プレゼンスEB) whose substitute is drawn in its
+/// bold face even when the text is not bold: the substitute's regular face would draw it thin.
+/// Heavy gothic names need nothing: they already map to a heavy display face.
+pub fn draws_bold(name: &str) -> bool {
+    // Cell painting asks for every cell: every heavy name ends in E or EB.
+    let last = name.trim_end().chars().last();
+    if !matches!(last, Some('E' | 'e' | 'B' | 'b' | 'Ｅ' | 'ｅ' | 'Ｂ' | 'ｂ')) {
+        return false;
+    }
+    builtin_table().canon(name) == "hg-mincho-e"
+}
+
+/// Whether Excel draws the bold of `name` by thickening its regular face: the Windows fonts that
+/// have no bold face of their own (ＭＳ Ｐゴシック, ＭＳ 明朝, the HG faces). Windows thickens
+/// their strokes by about a pixel, which looks heavier than a designed bold face, so a substitute
+/// drawing such a name in bold is thickened as well.
+pub fn excel_emboldens(name: &str) -> bool {
+    if name.is_ascii() && !name.to_ascii_lowercase().starts_with("ms") && !name.to_ascii_lowercase().starts_with("hg") {
+        return false;
+    }
+    let canon = builtin_table().canon(name);
+    matches!(canon.as_str(), "ms-pgothic" | "ms-ui-gothic" | "ms-gothic" | "ms-pmincho" | "ms-mincho" | "hg-maru-gothic" | "hg-gothic" | "hg-mincho")
+}
+
 fn builtin_table() -> &'static FontTable {
     static TABLE: std::sync::OnceLock<FontTable> = std::sync::OnceLock::new();
     TABLE.get_or_init(FontTable::default)
@@ -310,6 +361,24 @@ mod tests {
         assert_eq!(to("Calibri"), None);
         assert_eq!(to("Arial"), None);
         assert_eq!(to(""), None);
+    }
+
+    #[test]
+    fn heavy_names_are_drawn_heavy() {
+        let t = FontTable::default();
+        // Heavy gothic and pop names, in half-width katakana as files spell them, take the heavy face.
+        assert_eq!(t.resolve("HGP創英角ﾎﾟｯﾌﾟ体").map(|r| r.to), t.resolve("HG創英角ｺﾞｼｯｸUB").map(|r| r.to));
+        // A heavy mincho is the mincho substitute, in its bold face; the ordinary HG mincho is not.
+        assert_eq!(t.classify("HGS明朝E"), FontClass::Mincho);
+        assert!(draws_bold("HGS明朝E") && draws_bold("HGP創英ﾌﾟﾚｾﾞﾝｽEB") && draws_bold("ＨＧＰ明朝Ｅ"));
+        assert!(!draws_bold("HGP明朝B") && !draws_bold("ＭＳ Ｐ明朝") && !draws_bold("Calibri"));
+    }
+
+    #[test]
+    fn excel_thickens_the_bold_of_windows_fonts_without_a_bold_face() {
+        assert!(excel_emboldens("ＭＳ Ｐゴシック") && excel_emboldens("MS PGothic") && excel_emboldens("ＭＳ 明朝") && excel_emboldens("HG丸ｺﾞｼｯｸM-PRO"));
+        // Fonts with a bold face of their own are drawn with it.
+        assert!(!excel_emboldens("メイリオ") && !excel_emboldens("游ゴシック") && !excel_emboldens("Calibri") && !excel_emboldens("BIZ UDPゴシック"));
     }
 
     #[test]

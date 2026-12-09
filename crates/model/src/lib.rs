@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod b64;
+pub mod callout;
 pub mod cell;
 mod cellmap;
 pub mod features;
@@ -19,6 +20,7 @@ pub mod store;
 pub mod style;
 pub mod workbook;
 
+pub use callout::{Callout, CalloutBody, CalloutGeometry};
 pub use cell::{Cell, CellPicture, Formula};
 pub use features::*;
 pub use macros::*;

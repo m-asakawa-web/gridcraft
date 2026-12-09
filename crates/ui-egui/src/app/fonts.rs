@@ -92,7 +92,7 @@ impl SheetApp {
         let mut any_bold = false;
         for d in self.session.documents() {
             for (_, s) in d.wb.styles.iter() {
-                push(&s.font.name, s.font.bold);
+                push(&s.font.name, s.font.bold || gridcraft_engine::model::font_names::draws_bold(&s.font.name));
                 any_bold |= s.font.bold;
             }
             push(&d.wb.theme.major_font, false);

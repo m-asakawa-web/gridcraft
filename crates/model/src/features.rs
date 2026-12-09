@@ -1297,6 +1297,14 @@ pub struct ShapeFormat {
     pub anchor: Option<ShapeTextAnchor>,
     /// Paragraphs run right to left (`a:pPr rtl`).
     pub rtl: bool,
+    /// Outline width in points (`a:ln w`, or the theme line style `a:lnRef` names); `None` is the
+    /// default hairline.
+    pub line_width: Option<f32>,
+    /// A callout (吹き出し) preset and its adjust values; `None` for every other shape.
+    pub callout: Option<crate::callout::Callout>,
+    /// Text insets from the shape's edges in pixels, left, top, right, bottom (`a:bodyPr lIns`
+    /// …); `None` is GridCraft's own small inset.
+    pub insets: Option<[f32; 4]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -78,6 +78,8 @@ pub fn ui_bold(size: f32) -> FontId {
 /// panics on a family that was never bound, so the installed branch is gated on
 /// [`crate::fonts::is_bound`] and never names a family egui hasn't been given.
 pub fn cell_family(name: &str, bold: bool, italic: bool) -> FontFamily {
+    // A heavy face (HG明朝E) is drawn in its substitute's bold face.
+    let bold = bold || gridcraft_engine::model::font_names::draws_bold(name);
     let role = crate::fonts::role_key(name, bold, italic);
     if crate::fonts::is_bound(&role) {
         return FontFamily::Name(role.into());

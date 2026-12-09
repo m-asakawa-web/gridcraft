@@ -62,6 +62,9 @@ pub struct Ctx<'a> {
     /// a stored column width in (see [`crate::tables::normal_font_mdw`]). Set once the styles
     /// are read; 7 (Calibri 11) until then.
     pub mdw: u32,
+    /// The theme's line styles (`a:fmtScheme/a:lnStyleLst/a:ln w`), in points: the outline a
+    /// shape's `a:style/a:lnRef idx="1..3"` names. Office's own defaults until the theme is read.
+    pub theme_line_widths: [f32; 3],
     /// The code of the workbook's Python cells, from its Python part.
     pub python: crate::python_part::ScriptsIn,
     /// The current sheet's charts read from chart parts: (model chart id, chart part name). Their
@@ -308,6 +311,7 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
         && let Some(x) = cx.optional_xml(&r.target)?
     {
         wb.theme = crate::theme::read_theme(&x);
+        cx.theme_line_widths = crate::theme::read_line_widths(&x);
     }
     // Cell checkboxes live in the feature property bags, which styles refer to.
     let mut checkboxes = Vec::new();
@@ -436,6 +440,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         shared_formula_bytes: 0,
         known_function,
         mdw: crate::tables::DEFAULT_MDW,
+        theme_line_widths: crate::theme::DEFAULT_LINE_WIDTHS,
         python: Default::default(),
         chart_parts: vec![],
         cells: 0,

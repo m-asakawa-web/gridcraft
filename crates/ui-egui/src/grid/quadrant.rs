@@ -353,7 +353,10 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     let fam = theme::cell_family(&st.font.name, st.font.bold, st.font.italic);
     let font = FontId::new(size, fam);
     let slant = st.font.italic && crate::fonts::is_slanted(&st.font.name, st.font.bold);
-    let embolden = st.font.bold && crate::fonts::is_emboldened(&st.font.name, st.font.italic);
+    // Imitated bold for a font with no bold face; and for a Windows font Excel thickens (ＭＳ Ｐゴシック
+    // has no bold face: Excel draws its bold a pixel heavier than the substitute's own bold).
+    let embolden = st.font.bold
+        && (crate::fonts::is_emboldened(&st.font.name, st.font.italic) || gridcraft_engine::model::font_names::excel_emboldens(&st.font.name));
     // How far the second impression of imitated bold sits from the first, by the size painted.
     let ppp = p.ctx().pixels_per_point();
     let bold_dx = |size: f32| if embolden { (size / 36.0).max(1.0 / ppp) } else { 0.0 };

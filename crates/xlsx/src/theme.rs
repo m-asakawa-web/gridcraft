@@ -50,6 +50,23 @@ fn typeface<'a>(fs: &'a El, font: &str, kind: &str) -> Option<&'a str> {
     fs.path(&[font, kind]).and_then(|e| e.attr("typeface")).filter(|f| !f.is_empty())
 }
 
+/// Office's theme line styles (0.75, 2 and 3 pt), for a workbook whose theme has none.
+pub const DEFAULT_LINE_WIDTHS: [f32; 3] = [0.75, 2.0, 3.0];
+
+/// The theme's three line style widths in points (`a:fmtScheme/a:lnStyleLst/a:ln w`, EMU); a
+/// missing or unreadable one keeps Office's default.
+pub fn read_line_widths(root: &El) -> [f32; 3] {
+    let mut w = DEFAULT_LINE_WIDTHS;
+    if let Some(lst) = root.path(&["themeElements", "fmtScheme", "lnStyleLst"]) {
+        for (slot, ln) in w.iter_mut().zip(lst.kids("ln")) {
+            if let Some(emu) = ln.attr_f64("w").filter(|v| v.is_finite() && *v >= 0.0) {
+                *slot = (emu / 12700.0).min(100.0) as f32;
+            }
+        }
+    }
+    w
+}
+
 pub fn read_theme(root: &El) -> Theme {
     let mut t = Theme::default();
     if let Some(n) = root.attr("name") {

@@ -195,6 +195,54 @@ fn area_mesh(v: &[Pos2], col: Color32) -> egui::Mesh {
     mesh
 }
 
+/// A callout (吹き出し) worked out for the rect `r`: the body and the wedge filled, then the whole
+/// outline (body and wedge as one path) and any leader lines stroked.
+fn paint_callout(p: &Painter, r: Rect, g: &gridcraft_engine::model::CalloutGeometry, fill: Color32, stroke: Stroke) {
+    use gridcraft_engine::model::CalloutBody;
+    let at = |q: [f32; 2]| pos2(r.left() + q[0], r.top() + q[1]);
+    match g.body {
+        CalloutBody::Rect => {
+            p.rect_filled(r, 0.0, fill);
+        }
+        CalloutBody::RoundRect(rad) => {
+            p.rect_filled(r, rad, fill);
+        }
+        CalloutBody::Ellipse => {
+            let pts: Vec<Pos2> = (0..64)
+                .map(|i| {
+                    let a = i as f32 / 64.0 * std::f32::consts::TAU;
+                    pos2(r.center().x + r.width() / 2.0 * a.cos(), r.center().y + r.height() / 2.0 * a.sin())
+                })
+                .collect();
+            p.add(PathShape::convex_polygon(pts, fill, Stroke::NONE));
+        }
+    }
+    if let Some(w) = g.wedge {
+        p.add(PathShape::convex_polygon(w.iter().map(|q| at(*q)).collect(), fill, Stroke::NONE));
+    }
+    if g.body_outline && stroke.color != Color32::TRANSPARENT {
+        p.add(PathShape::closed_line(g.outline.iter().map(|q| at(*q)).collect(), stroke));
+    }
+    for line in &g.lines {
+        p.add(PathShape::line(line.iter().map(|q| at(*q)).collect(), PathStroke::new(stroke.width, stroke.color)));
+    }
+}
+
+/// The typeface a shape's text is drawn in when it sets none: the theme's body font, its East
+/// Asian face for text that is not all ASCII (a Japanese theme's ＭＳ Ｐゴシック), as Excel does.
+fn shape_default_font(wb: &Workbook, text: &str) -> String {
+    let t = &wb.theme;
+    if !text.is_ascii() {
+        if !t.minor_font_ea.is_empty() {
+            return t.minor_font_ea.clone();
+        }
+        if let Some((_, f)) = t.minor_font_scripts.iter().find(|(s, f)| s == "Jpan" && !f.is_empty()) {
+            return f.clone();
+        }
+    }
+    String::new()
+}
+
 /// A shape's text with its formatting: size, bold/italic, typeface, colour, outline, horizontal
 /// alignment and vertical anchor. Shapes other than text boxes default to white text centred in
 /// the shape; text boxes to black text at the top left.
@@ -209,9 +257,11 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
     let color = f.text_color.and_then(|c| c.resolve(&wb.theme)).map(theme::color32).unwrap_or(default_color);
     // Default 14 px (as before); a set size is in points.
     let size = f.font_size.map_or(14.0, |pt| pt * 96.0 / 72.0).clamp(1.0, 2000.0) * z;
-    let family = theme::cell_family(f.font.as_deref().unwrap_or(""), f.bold, f.italic);
-    let inset = 4.0;
-    let width = (r.width() - 2.0 * inset).max(1.0);
+    let name = f.font.clone().unwrap_or_else(|| shape_default_font(wb, &sp.text));
+    let family = theme::cell_family(&name, f.bold, f.italic);
+    // Insets: the file's (px at 100%), else GridCraft's own 4 px.
+    let [il, it, ir, ib] = f.insets.map_or([4.0; 4], |v| v.map(|x| if x.is_finite() { x.clamp(0.0, 1000.0) * z } else { 4.0 }));
+    let width = (r.width() - il - ir).max(1.0);
     let mut job = egui::text::LayoutJob::simple(sp.text.clone(), FontId::new(size, family), color, width);
     job.halign = match align {
         ShapeTextAlign::Left => egui::Align::LEFT,
@@ -220,14 +270,14 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
     };
     let g = p.layout_job(job);
     let x = match align {
-        ShapeTextAlign::Left => r.left() + inset,
-        ShapeTextAlign::Center => r.center().x,
-        ShapeTextAlign::Right => r.right() - inset,
+        ShapeTextAlign::Left => r.left() + il,
+        ShapeTextAlign::Center => r.left() + il + width / 2.0,
+        ShapeTextAlign::Right => r.right() - ir,
     };
     let y = match anchor {
-        ShapeTextAnchor::Top => r.top() + inset,
-        ShapeTextAnchor::Middle => r.center().y - g.size().y / 2.0,
-        ShapeTextAnchor::Bottom => r.bottom() - inset - g.size().y,
+        ShapeTextAnchor::Top => r.top() + it,
+        ShapeTextAnchor::Middle => (r.top() + it + r.bottom() - ib) / 2.0 - g.size().y / 2.0,
+        ShapeTextAnchor::Bottom => r.bottom() - ib - g.size().y,
     };
     let pos = pos2(x, y);
     let clip = p.with_clip_rect(r.intersect(p.clip_rect()));
@@ -332,16 +382,24 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         let fill = sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::TRANSPARENT);
         let line =
             if sp.format.no_line { Color32::TRANSPARENT } else { sp.line.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::DARK_GRAY) };
+        // Outline width: the file's, in points; GridCraft's own hairline otherwise.
+        let lw = sp.format.line_width.filter(|w| w.is_finite()).map_or(1.0, |pt| (pt * 96.0 / 72.0 * geo.z).clamp(0.5, 100.0));
+        let callout = sp.format.callout.as_ref().and_then(|c| c.geometry(r.width(), r.height()));
         match sp.kind {
+            _ if callout.is_some() => {
+                if let Some(g) = &callout {
+                    paint_callout(p, r, g, fill, Stroke::new(lw, line));
+                }
+            }
             // WordArt is only its text (no fill or outline of its own).
             ShapeKind::WordArt => {}
             ShapeKind::Rectangle | ShapeKind::TextBox => {
                 p.rect_filled(r, 0.0, fill);
-                p.rect_stroke(r, 0.0, Stroke::new(1.0, line), StrokeKind::Inside);
+                p.rect_stroke(r, 0.0, Stroke::new(lw, line), StrokeKind::Inside);
             }
             ShapeKind::RoundedRectangle => {
                 p.rect_filled(r, 10.0 * geo.z, fill);
-                p.rect_stroke(r, 10.0 * geo.z, Stroke::new(1.0, line), StrokeKind::Inside);
+                p.rect_stroke(r, 10.0 * geo.z, Stroke::new(lw, line), StrokeKind::Inside);
             }
             ShapeKind::Ellipse => {
                 let pts: Vec<Pos2> = (0..64)
