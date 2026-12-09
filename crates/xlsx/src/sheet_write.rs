@@ -90,6 +90,11 @@ fn push_fragment_kids(root: &mut craft_xml::El, xml: &str) {
 pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (String, Rels) {
     let mut rels = Rels::default();
     let Some(sheet) = wb.sheet(si) else { return (String::new(), rels) };
+    let unfolded = with_frozen_origin(sheet);
+    let (sheet, origin) = match &unfolded {
+        Some((s, o)) => (s, Some(*o)),
+        None => (sheet, None),
+    };
     let nstyles = wb.styles.len() as u32;
     let sid = |s: gridcraft_model::StyleId| if s.0 < nstyles { s.0 } else { 0 };
 
@@ -188,7 +193,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         ..Default::default()
     });
 
-    part.features.views = vec![build_craft_view(sheet, selected)];
+    part.features.views = vec![build_craft_view(sheet, selected, origin)];
     part.columns = build_craft_cols(sheet, &sid, mdw);
     part.merges = sheet.merges.iter().filter(|m| !m.is_single()).copied().map(to_craft_range).collect();
 
@@ -288,7 +293,31 @@ fn build_craft_cols(sheet: &Sheet, sid: &dyn Fn(gridcraft_model::StyleId) -> u32
     cols
 }
 
-fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
+/// The sheet as its file had it when the reader folded a frozen pane that started past column A
+/// into the model's ([`Sheet::frozen_origin`]): the hidden columns shown again and the frozen
+/// columns counted from the pane's origin. `None` when there is nothing to unfold: no such pane,
+/// or the user has since unfrozen it, unhidden a column or frozen fewer columns.
+fn with_frozen_origin(sheet: &Sheet) -> Option<(Sheet, CellRef)> {
+    let fo = sheet.frozen_origin.as_ref()?;
+    let (rows, cols) = sheet.freeze?;
+    let n = fo.origin.col;
+    if n == 0 || cols <= n || !(0..n).all(|c| sheet.is_col_hidden(c)) {
+        return None;
+    }
+    let mut s = sheet.clone();
+    for c in &fo.hid {
+        if let Some(line) = s.cols.get_mut(c) {
+            line.hidden = false;
+            if *line == gridcraft_model::LineInfo::default() {
+                s.cols.remove(c);
+            }
+        }
+    }
+    s.freeze = Some((rows, cols - n));
+    Some((s, fo.origin))
+}
+
+fn build_craft_view(sheet: &Sheet, selected: bool, origin: Option<CellRef>) -> CraftSheetView {
     let active = sheet.view_active.a1();
     let (pane, selections) = match sheet.freeze {
         Some((rows, cols)) if rows > 0 || cols > 0 => {
@@ -341,7 +370,10 @@ fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
         view: (sheet.view != gridcraft_model::SheetViewMode::Normal).then(|| sheet.view.as_str().to_string()),
         zoom_scale: (sheet.zoom != 100 && (10..=400).contains(&sheet.zoom)).then_some(u32::from(sheet.zoom)),
         zoom_scale_normal: (sheet.zoom != 100 && (10..=400).contains(&sheet.zoom)).then_some(u32::from(sheet.zoom)),
-        top_left_cell: (sheet.view_top_left != CellRef::default() && sheet.freeze.is_none()).then(|| sheet.view_top_left.a1()),
+        top_left_cell: match origin {
+            Some(o) => Some(o.a1()),
+            None => (sheet.view_top_left != CellRef::default() && sheet.freeze.is_none()).then(|| sheet.view_top_left.a1()),
+        },
         workbook_view_id: Some(0),
         pane,
         selections,

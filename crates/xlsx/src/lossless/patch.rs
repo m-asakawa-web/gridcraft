@@ -104,11 +104,48 @@ fn rest_canon(root: &Node) -> String {
         s.push_str(&format!(" {{{}}}{}={}", a.ns, a.local, a.value));
     }
     for k in root.els() {
-        if !matches!(k.local.as_str(), "sheetData" | "dimension") {
-            s.push_str(&dom::canon(k));
+        match k.local.as_str() {
+            "sheetData" | "dimension" => {}
+            "sheetViews" => s.push_str(&dom::canon(&without_view_position(k))),
+            _ => s.push_str(&dom::canon(k)),
         }
     }
     s
+}
+
+/// Attributes that say how the file was last looked at, not what it holds: where the window was
+/// scrolled to, the zoom, the selected tab and the active pane.
+const VIEW_POSITION: &[(&str, &str)] = &[
+    ("sheetView", "topLeftCell"),
+    ("sheetView", "tabSelected"),
+    ("sheetView", "zoomScale"),
+    ("sheetView", "zoomScaleNormal"),
+    ("sheetView", "zoomScalePageLayoutView"),
+    ("sheetView", "zoomScaleSheetLayoutView"),
+    ("pane", "topLeftCell"),
+    ("pane", "activePane"),
+    ("workbookView", "activeTab"),
+    ("workbookView", "firstSheet"),
+];
+
+/// The element without the view position ([`VIEW_POSITION`]) and the selected cells. A patch keeps
+/// the original's views byte for byte, so scrolling, clicking a cell, zooming or switching sheets
+/// before a save is no reason to rebuild the package (and loses nothing the file held). Panes,
+/// split sizes, gridlines and the other view settings still count.
+pub fn without_view_position(n: &Node) -> Node {
+    fn strip(n: &mut Node) {
+        let local = n.local.clone();
+        n.attrs.retain(|a| !VIEW_POSITION.contains(&(local.as_str(), a.local.as_str())));
+        n.kids.retain(|k| !matches!(k, dom::Kid::El(e) if e.local == "selection"));
+        for k in &mut n.kids {
+            if let dom::Kid::El(e) = k {
+                strip(e);
+            }
+        }
+    }
+    let mut c = n.clone();
+    strip(&mut c);
+    c
 }
 
 struct Op {
@@ -218,7 +255,7 @@ fn build_cell(ctx: &mut Ctx<'_>, o: Option<(&Node, &str)>, b: Option<&Node>, f: 
     } else if f_s == "0" {
         Some("0".to_string())
     } else {
-        Some(ctx.style_map.get(f_s).cloned().ok_or("a style the original does not have")?)
+        Some(ctx.style_map.get(f_s).cloned().ok_or_else(|| format!("a style the original does not have (cell {r}, style {f_s}, was {b_s:?})"))?)
     };
     let s_out = s_out.filter(|s| !(s == "0" && o.is_none_or(|(o, _)| o.attr("s").is_none())));
     // The value.
@@ -372,16 +409,23 @@ pub fn patch_sheet(ctx: &mut Ctx<'_>, o_bytes: &[u8], b_bytes: &[u8], f_bytes: &
     let (ocells, orows) = cells_of(&o)?;
     let (bcells, brows) = cells_of(&b)?;
     let (fcells, frows) = cells_of(&f)?;
-    // Rows: attributes other than the spans hint must not differ.
+    // Rows: attributes other than the spans hint must not differ. A height that follows the
+    // content (no `customHeight`) is not one: an edit refits it, and the original's row, height
+    // included, is what the patch keeps.
     let row_attrs = |n: &Node| -> Vec<(String, String)> {
-        let mut v: Vec<_> =
-            n.attrs.iter().filter(|a| !matches!(a.local.as_str(), "r" | "spans")).map(|a| (a.local.clone(), a.value.clone())).collect();
+        let custom = matches!(n.attr("customHeight"), Some("1" | "true"));
+        let mut v: Vec<_> = n
+            .attrs
+            .iter()
+            .filter(|a| !matches!(a.local.as_str(), "r" | "spans") && !(a.local == "ht" && !custom))
+            .map(|a| (a.local.clone(), a.value.clone()))
+            .collect();
         v.sort();
         v
     };
     for (r, fr) in &frows {
         match brows.get(r) {
-            Some(br) if row_attrs(br) != row_attrs(fr) => return Err("a row's properties changed".into()),
+            Some(br) if row_attrs(br) != row_attrs(fr) => return Err(format!("the properties of row {r} changed ({:?} → {:?})", row_attrs(br), row_attrs(fr))),
             None if !row_attrs(fr).is_empty() => return Err("a row with properties was added".into()),
             _ => {}
         }
@@ -564,6 +608,25 @@ pub fn style_map(pairs: &[(Node, Node)]) -> HashMap<String, String> {
         for (k, bn) in &bc {
             if let Some(on) = oc.get(k) {
                 *votes.entry(bn.attr("s").unwrap_or("0").to_string()).or_default().entry(on.attr("s").unwrap_or("0").to_string()).or_default() += 1;
+            }
+        }
+        // A cell typed into an empty cell takes its column's format, which no cell may use yet.
+        let cols = |n: &Node| -> Vec<(u32, u32, String)> {
+            n.child("cols")
+                .map(|c| {
+                    c.els()
+                        .filter(|e| e.local == "col")
+                        .filter_map(|e| Some((e.attr("min")?.parse().ok()?, e.attr("max")?.parse().ok()?, e.attr("style").unwrap_or("0").to_string())))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let ocols = cols(o);
+        for (b0, b1, bs) in cols(b) {
+            for (o0, o1, os) in &ocols {
+                if b0 <= *o1 && *o0 <= b1 {
+                    *votes.entry(bs.clone()).or_default().entry(os.clone()).or_default() += 1;
+                }
             }
         }
     }

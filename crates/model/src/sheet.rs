@@ -176,6 +176,21 @@ pub struct Sheet {
     /// tables). Goes away with the sheet; not in JSON.
     #[serde(skip)]
     pub preserved: Option<Arc<crate::preserved::Preserved>>,
+    /// A frozen pane the file started past column A (the sheet view's `topLeftCell`): the model
+    /// freezes from column A, so the reader hid the columns scrolled away and counted them in
+    /// `freeze`. The writer puts the file's form back (those columns shown, the pane starting at
+    /// `origin`) while they are still hidden and frozen. Not in JSON.
+    #[serde(skip)]
+    pub frozen_origin: Option<FrozenOrigin>,
+}
+
+/// See [`Sheet::frozen_origin`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FrozenOrigin {
+    /// The sheet view's `topLeftCell` in the file.
+    pub origin: CellRef,
+    /// The columns the reader hid (those the file showed).
+    pub hid: Vec<u32>,
 }
 
 fn yes() -> bool {
@@ -241,6 +256,7 @@ impl Sheet {
             view_top_left: CellRef::default(),
             view: SheetViewMode::Normal,
             preserved: None,
+            frozen_origin: None,
         }
     }
 

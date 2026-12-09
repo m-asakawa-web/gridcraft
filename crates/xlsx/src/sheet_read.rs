@@ -572,9 +572,15 @@ fn apply_craft_view(v: &craft_xlsx::SheetView, sheet: &mut Sheet) {
             // are hidden and counted in the frozen part.
             let origin_col = sheet.view_top_left.col;
             if cols > 0 && origin_col > 0 && origin_col < 256 {
+                let mut hid = Vec::new();
                 for c in 0..origin_col {
-                    sheet.cols.entry(c).or_default().hidden = true;
+                    let line = sheet.cols.entry(c).or_default();
+                    if !line.hidden {
+                        line.hidden = true;
+                        hid.push(c);
+                    }
                 }
+                sheet.frozen_origin = Some(gridcraft_model::FrozenOrigin { origin: sheet.view_top_left, hid });
                 cols += origin_col;
             }
             if rows > 0 || cols > 0 {

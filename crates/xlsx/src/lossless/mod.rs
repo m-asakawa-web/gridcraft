@@ -184,6 +184,14 @@ pub(crate) fn with_full_calc(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out.into_bytes())
 }
 
+/// Whether two workbook parts differ only in the view position ([`patch::without_view_position`]).
+fn same_but_view(a: &[u8], b: Option<&[u8]>) -> bool {
+    match (dom::parse(a), b.map(dom::parse)) {
+        (Ok(a), Some(Ok(b))) => dom::canon(&patch::without_view_position(&a)) == dom::canon(&patch::without_view_position(&b)),
+        _ => false,
+    }
+}
+
 fn same_parts(a: &Parts, b: &Parts) -> bool {
     a.list == b.list
 }
@@ -207,6 +215,8 @@ fn try_patch(o: &Parts, b: &Parts, f: &Parts, ro: &Roles, rb: &Roles, rf: &Roles
             touched.push(i);
         } else if Some(n) == rb.sst.as_ref() {
             // Follows from the sheets.
+        } else if n == &rb.workbook && same_but_view(bytes, f.get(n)) {
+            // Only the active sheet changed: the original's workbook part is kept.
         } else {
             return Err(format!("{n} changed"));
         }

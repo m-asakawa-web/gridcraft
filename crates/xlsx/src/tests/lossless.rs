@@ -383,3 +383,219 @@ fn files_of_a_real_folder_keep_everything_when_saved() {
     }
     assert!(n > 0);
 }
+
+/// What `<sheetData>` held, cell by cell, and everything of the sheet part around it.
+fn split_sheet(xml: &[u8]) -> (String, String) {
+    let t = String::from_utf8_lossy(xml).into_owned();
+    let (a, b) = (t.find("<sheetData").unwrap(), t.rfind("</sheetData>").map(|i| i + "</sheetData>".len()).unwrap_or_else(|| t.len()));
+    // `dimension` grows with a cell written outside the used range; nothing else may move.
+    let head = t[..a].to_string();
+    let head = match (head.find("<dimension "), head.find("<dimension ").and_then(|i| head[i..].find("/>").map(|j| i + j + 2))) {
+        (Some(i), Some(j)) => format!("{}{}", &head[..i], &head[j..]),
+        _ => head,
+    };
+    (head, t[b..].to_string())
+}
+
+fn element<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
+    let open = format!("<{name}");
+    let i = xml.find(&open)?;
+    let close = format!("</{name}>");
+    let j = xml[i..].find(&close).map(|j| i + j + close.len()).or_else(|| xml[i..].find("/>").map(|j| i + j + 2))?;
+    Some(&xml[i..j])
+}
+
+fn frozen_book() -> Vec<u8> {
+    // Saved with column A scrolled away under a frozen pane: GridCraft hides A on reading.
+    let mut bytes = build(&Book {
+        workbook_pr: "<workbookPr/>",
+        sheet_body: r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c><c r="C1"><f>A1+B1</f><v>3</v></c></row><row r="2" ht="30" customHeight="1"><c r="B2"><v>5</v></c></row>"#.into(),
+        sst: None,
+        drawing: None,
+    });
+    let mut p = pkg::unzip(&bytes).unwrap();
+    let sheet = String::from_utf8(p.get("xl/worksheets/sheet1.xml").unwrap().to_vec()).unwrap().replace(
+        "<sheetData>",
+        r#"<sheetViews><sheetView tabSelected="1" topLeftCell="B1" zoomScale="90" workbookViewId="0"><pane xSplit="1" ySplit="1" topLeftCell="C2" activePane="bottomRight" state="frozen"/><selection pane="bottomRight" activeCell="C2" sqref="C2"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="13.5"/><cols><col min="1" max="1" width="3.5" customWidth="1"/><col min="2" max="3" width="12.625" customWidth="1"/></cols><sheetData>"#,
+    );
+    p.set("xl/worksheets/sheet1.xml", sheet.into_bytes());
+    bytes = pkg::zip(&p).unwrap();
+    bytes
+}
+
+#[test]
+fn a_cell_edit_with_the_view_moved_keeps_the_original_columns_and_view() {
+    let bytes = frozen_book();
+    let (m0, _) = read_xlsx(&bytes).unwrap();
+    assert!(m0.sheets[0].cols.get(&0).is_some_and(|c| c.hidden), "column A is hidden on reading (the frozen pane starts at B)");
+    // As the web app saves: the edit, and where the user scrolled, clicked and zoomed.
+    let (m0, m1) = edit(&bytes, |w| {
+        set_number(w, "B2", 6.0);
+        let sh = Arc::make_mut(&mut w.sheets[0]);
+        sh.view_active = at("B2");
+        sh.view_top_left = at("D5");
+        sh.zoom = 150;
+    });
+    let saved = save_over(&bytes, &m0, &m1, &stamp(), &writer).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(saved.mode, SaveOverMode::Patched, "{:?}", saved.notes);
+    let (o, s) = (parts_of(&bytes)["xl/worksheets/sheet1.xml"].clone(), parts_of(&saved.bytes)["xl/worksheets/sheet1.xml"].clone());
+    assert_eq!(split_sheet(&o), split_sheet(&s), "columns, the view and the rest of the sheet stay as the file had them");
+    let st = String::from_utf8_lossy(&s);
+    assert!(!element(&st, "cols").unwrap().contains("hidden"), "column A is not written back hidden: {st}");
+    let (before, after) = (cells_of(&o), cells_of(&s));
+    let changed: Vec<_> = before.keys().filter(|k| before.get(*k) != after.get(*k)).collect();
+    assert_eq!(changed, vec!["B2"], "{st}");
+    assert!(st.contains(r#"<row r="2" ht="30" customHeight="1">"#), "the row height stays: {st}");
+}
+
+/// Real workbooks (`GRIDCRAFT_LOSSLESS_FIXTURES`): a few cells changed the way a person does it,
+/// with the view moved; every other part is the original's bytes, and the sheet only differs in
+/// those cells (and formula results that follow from them).
+#[test]
+fn real_workbooks_edited_in_a_few_cells_keep_every_other_byte() {
+    let Some(dir) = std::env::var_os("GRIDCRAFT_LOSSLESS_FIXTURES") else { return };
+    let mut n = 0;
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("xlsx") {
+            continue;
+        }
+        let name = path.display().to_string();
+        let bytes = std::fs::read(&path).unwrap();
+        let (m0, _) = read_xlsx(&bytes).unwrap();
+        let sh0 = &m0.sheets[0];
+        let num = sh0.cells.iter().find(|(_, c)| c.formula.is_none() && c.value.is_number()).map(|(r, _)| r);
+        let text = sh0.cells.iter().find(|(_, c)| c.formula.is_none() && c.value.is_text()).map(|(r, _)| r);
+        let below = CellRef { row: sh0.cells.used_range().map_or(0, |r| r.end.row + 2), col: 1 };
+        let mut edits: Vec<CellRef> = vec![below];
+        edits.extend(num);
+        edits.extend(text);
+        let (m0, m1) = edit(&bytes, |w| {
+            let many = w.sheets.len() > 1;
+            let sh = Arc::make_mut(&mut w.sheets[0]);
+            if let Some(r) = num {
+                let c = sh.cells.get(r).unwrap().clone();
+                sh.cells.set(r, Cell::styled(Value::number(c.value.as_f64().unwrap_or(0.0) + 1.0), c.style));
+            }
+            if let Some(r) = text {
+                let st = sh.cells.get(r).unwrap().style;
+                sh.cells.set(r, Cell::styled(Value::text("変更テスト（全角・ｶﾅ）"), st));
+            }
+            sh.cells.set(below, Cell::value(Value::text("追記した行")));
+            sh.view_active = below;
+            sh.view_top_left = CellRef { row: 3, col: 3 };
+            if many {
+                w.set_active_sheet(1);
+            }
+        });
+        let saved = save_over(&bytes, &m0, &m1, &stamp(), &writer).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(saved.mode, SaveOverMode::Patched, "{name}: {:?}", saved.notes);
+        let (po, ps) = (parts_of(&bytes), parts_of(&saved.bytes));
+        let ro = pkg::roles(&pkg::unzip(&bytes).unwrap()).unwrap();
+        let first = ro.sheets[0].1.clone();
+        for (part, ob) in &po {
+            let Some(sb) = ps.get(part) else {
+                panic!("{name}: {part} is gone");
+            };
+            if part == &first || Some(part) == ro.sst.as_ref() || part == "docProps/core.xml" || part == &ro.workbook {
+                continue;
+            }
+            assert!(ob == sb, "{name}: {part} differs");
+        }
+        assert_eq!(po.len(), ps.len(), "{name}: no part added");
+        // The workbook part: only the ask to recalculate on opening.
+        let wo = String::from_utf8_lossy(&po[&ro.workbook]).into_owned();
+        let ws = String::from_utf8_lossy(&ps[&ro.workbook]).into_owned();
+        assert_eq!(ws.replacen(" fullCalcOnLoad=\"1\"", "", 1), wo, "{name}");
+        // The sheet: the same bytes around the cells; the cells differ only where edited, or in a
+        // formula's cached result.
+        let (so, ss) = (&po[&first], &ps[&first]);
+        assert_eq!(split_sheet(so), split_sheet(ss), "{name}: the sheet outside its cells");
+        let (co, cs) = (cells_of(so), cells_of(ss));
+        let edited: Vec<String> = edits.iter().map(|r| r.a1()).collect();
+        for k in co.keys().chain(cs.keys()) {
+            if edited.contains(k) || co.get(k) == cs.get(k) {
+                continue;
+            }
+            let (a, b) = (co.get(k).unwrap(), cs.get(k).expect("a cell is gone"));
+            let strip_v = |s: &str| s.split("<v>").next().unwrap_or_default().to_string() + s.rsplit("</v>").next().unwrap_or_default();
+            assert!(a.contains("<f") && strip_v(a) == strip_v(b), "{name}: {k} changed: {a} → {b}");
+        }
+        // Shared strings: the original's, in order, with the new ones after them.
+        if let Some(sst) = &ro.sst {
+            let si = |b: &[u8]| -> Vec<String> { dom::parse(b).unwrap().els().filter(|n| n.local == "si").map(dom::canon).collect() };
+            let (a, b) = (si(&po[sst]), si(&ps[sst]));
+            assert_eq!(&b[..a.len()], &a[..], "{name}: the original strings and their readings stay");
+        }
+        // Who saved when; the rest of the properties stay.
+        let core = String::from_utf8_lossy(&ps["docProps/core.xml"]).into_owned();
+        let core_o = String::from_utf8_lossy(&po["docProps/core.xml"]).into_owned();
+        if let Some(created) = element(&core_o, "dcterms:created") {
+            assert!(core.contains(created), "{name}: {core}");
+        }
+        let (back, _) = read_xlsx(&saved.bytes).unwrap();
+        assert_eq!(back.sheets[0].cells.get(below).and_then(|c| c.value.as_text().map(str::to_string)).as_deref(), Some("追記した行"), "{name}");
+        if let Some(r) = text {
+            assert_eq!(back.sheets[0].cells.get(r).and_then(|c| c.value.as_text().map(str::to_string)).as_deref(), Some("変更テスト（全角・ｶﾅ）"));
+        }
+        n += 1;
+    }
+    assert!(n > 0);
+}
+
+/// Real workbooks: a change the patch cannot make goes through the rebuild, and a writer that
+/// loses a part stops the save with a list instead of producing a smaller file.
+#[test]
+fn real_workbooks_stop_a_save_that_would_lose_a_part() {
+    let Some(dir) = std::env::var_os("GRIDCRAFT_LOSSLESS_FIXTURES") else { return };
+    let mut n = 0;
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("xlsx") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let victim = parts_of(&bytes).keys().find(|k| k.starts_with("xl/theme/") || k.starts_with("xl/drawings/")).cloned().unwrap();
+        let lossy = |w: &Workbook| -> Result<Vec<u8>, crate::IoError> {
+            let mut p = pkg::unzip(&write_xlsx(w)?).map_err(crate::IoError::Zip)?;
+            let gone: Vec<String> = p.names().into_iter().filter(|n| n.starts_with("xl/theme/") || n.starts_with("xl/drawings/")).map(str::to_string).collect();
+            for g in gone {
+                p.remove(&g);
+            }
+            pkg::zip(&p)
+        };
+        let (m0, m1) = edit(&bytes, |w| Arc::make_mut(&mut w.sheets[0]).name = "名前を変えた".into());
+        match save_over(&bytes, &m0, &m1, &stamp(), &lossy) {
+            Err(SaveOverError::Blocked(lost)) => assert!(!lost.is_empty(), "{}: {victim}", path.display()),
+            Ok(s) => {
+                // Kept anyway (restored from the original): nothing may be missing.
+                let ps = parts_of(&s.bytes);
+                assert!(ps.contains_key(&victim), "{}: {victim} silently lost", path.display());
+            }
+            Err(e) => panic!("{e}"),
+        }
+        n += 1;
+    }
+    assert!(n > 0);
+}
+
+#[test]
+fn a_rebuild_does_not_write_back_the_column_hidden_for_the_frozen_view() {
+    let bytes = frozen_book();
+    let (m0, m1) = edit(&bytes, |w| Arc::make_mut(&mut w.sheets[0]).name = "Renamed".into());
+    match save_over(&bytes, &m0, &m1, &stamp(), &writer) {
+        Ok(saved) => {
+            let sheet = parts_of(&saved.bytes)
+                .into_iter()
+                .find(|(n, _)| n.starts_with("xl/worksheets/sheet"))
+                .map(|(_, b)| String::from_utf8_lossy(&b).into_owned())
+                .unwrap();
+            let cols = element(&sheet, "cols").unwrap_or_default().to_string();
+            assert!(!cols.contains("hidden"), "column A stays shown in the file: {cols}");
+            let view = element(&sheet, "sheetView").unwrap_or_default().to_string();
+            assert!(view.contains(r#"xSplit="1""#) && view.contains(r#"topLeftCell="B1""#), "the frozen pane as the file had it: {view}");
+        }
+        Err(SaveOverError::Blocked(lost)) => assert!(!lost.is_empty()),
+        Err(e) => panic!("{e}"),
+    }
+}
