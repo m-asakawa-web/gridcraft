@@ -158,3 +158,95 @@ fn an_edit_brings_the_cached_values_of_dependent_formulas_up_to_date() {
     // The formulas themselves are still there.
     assert!(sheet.contains("A1*2") && sheet.contains("B1+1"), "{sheet}");
 }
+
+#[test]
+fn cell_values_mode_saves_cell_edits_and_stops_anything_more() {
+    let file = foreign_file();
+    let mut s = open(&file);
+    s.cells_only = true;
+    // Formatting is refused before it changes anything.
+    assert!(s.execute("home.bold", json!({})).is_err());
+    assert!(s.execute("sheet.rename", json!({"name": "Renamed"})).is_err());
+    // Cell contents are entered and saved into the original.
+    s.execute("cell.set", json!({"cell": "B2", "input": "日本語の値"})).unwrap();
+    let out = saved(&mut s);
+    assert!(s.take_save_blocks().is_empty());
+    assert!(text_of(&zip_parts(&out), "xl/workbook.xml").contains("codeName=\"Keep\""));
+    let mut again = open(&out);
+    assert_eq!(again.execute("cell.get", json!({"cell": "B2"})).unwrap()["value"].as_str(), Some("日本語の値"));
+    // A change that would rebuild the package (made here as a program would, past the mode) is
+    // stopped and reported, not saved.
+    s.cells_only = false;
+    s.execute("sheet.rename", json!({"name": "Renamed"})).unwrap();
+    s.cells_only = true;
+    let err = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap_err().to_string();
+    assert!(err.contains("Not saved"), "{err}");
+    let blocks = s.take_save_blocks();
+    assert_eq!(blocks.len(), 1);
+    assert!(blocks[0].lost[0].contains(gridcraft_engine::io::REBUILD_REFUSED), "{:?}", blocks[0].lost);
+}
+
+#[test]
+fn cell_values_mode_does_not_save_a_workbook_that_was_not_opened_from_an_xlsx() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.cells_only = true;
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    assert!(s.execute("file.saveBytes", json!({"format": "xlsx"})).is_err());
+    assert_eq!(s.take_save_blocks().len(), 1);
+}
+
+/// Real workbooks (`GRIDCRAFT_LOSSLESS_FIXTURES`), edited as a person does in cell-values mode:
+/// Japanese text and numbers typed into cells, the selection and the view moved. The saved file
+/// differs from the original only in that sheet's cells (and formula results that follow), the
+/// shared strings it appends to, who saved when, and the ask to recalculate on opening.
+#[test]
+fn real_workbooks_edited_in_cell_values_mode_keep_every_other_part() {
+    let Some(dir) = std::env::var_os("GRIDCRAFT_LOSSLESS_FIXTURES") else { return };
+    let mut n = 0;
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("xlsx") {
+            continue;
+        }
+        let name = path.display().to_string();
+        let file = std::fs::read(&path).unwrap();
+        let mut s = open(&file);
+        s.cells_only = true;
+        // The first constant text and number cells of the first sheet, and a cell below the data.
+        let sheet = s.doc().unwrap().wb.sheets[0].clone();
+        let text = sheet.cells.iter().find(|(_, c)| c.formula.is_none() && c.value.is_text()).map(|(r, _)| r.a1());
+        let num = sheet.cells.iter().find(|(_, c)| c.formula.is_none() && c.value.is_number()).map(|(r, _)| r.a1());
+        let below = gridcraft_engine::cell(sheet.cells.used_range().map_or(0, |r| r.end.row + 2), 1).a1();
+        if let Some(t) = &text {
+            s.execute("cell.set", json!({"cell": t, "input": "調査票の直し（ﾃｽﾄ）"})).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+        if let Some(c) = &num {
+            s.execute("cell.set", json!({"cell": c, "input": "12345"})).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+        s.execute("cell.set", json!({"cell": below, "input": "追記"})).unwrap();
+        s.execute("selection.set", json!({"range": "D10"})).ok();
+        s.doc_mut().unwrap().store_view(&[(0, gridcraft_engine::cell(20, 5))]);
+        let out = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(s.take_save_blocks().is_empty(), "{name}");
+        let out = base64_decode(out["base64"].as_str().unwrap()).unwrap();
+        let (before, after) = (zip_parts(&file), zip_parts(&out));
+        assert_eq!(before.len(), after.len(), "{name}: the same parts");
+        for (part, data) in &before {
+            let now = &after.iter().find(|(n, _)| n == part).unwrap_or_else(|| panic!("{name}: {part} is gone")).1;
+            if now != data {
+                assert!(
+                    part == "xl/worksheets/sheet1.xml" || part == "docProps/core.xml" || part == "xl/workbook.xml" || part == "xl/sharedStrings.xml",
+                    "{name}: {part} changed"
+                );
+            }
+        }
+        let mut again = open(&out);
+        assert_eq!(again.execute("cell.get", json!({"cell": below})).unwrap()["value"].as_str(), Some("追記"), "{name}");
+        if let Some(t) = &text {
+            assert_eq!(again.execute("cell.get", json!({"cell": t})).unwrap()["value"].as_str(), Some("調査票の直し（ﾃｽﾄ）"), "{name}");
+        }
+        n += 1;
+    }
+    assert!(n > 0);
+}

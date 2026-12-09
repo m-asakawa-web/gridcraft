@@ -154,6 +154,7 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         return super::print::export_pdf(s, &json!({"path": path}));
     }
     let author = s.prefs.user_name.clone();
+    let cells_only = s.cells_only;
     let title = s.doc()?.display_title();
     let d = s.doc_mut()?;
     // Relative paths to linked workbooks are rewritten for the new folder.
@@ -161,8 +162,12 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     let rebased = crate::io::source_dir(&path).and_then(|f| gridcraft_xlsx::rebase_links(&d.wb, &f));
     let wb = rebased.as_ref().unwrap_or(&d.wb);
     let over = d.source.clone().filter(|src| kind == Some(crate::io::FileKind::Xlsx) && crate::io::source_fits(src, &path));
+    if cells_only && over.is_none() {
+        s.save_blocks.push(crate::io::SaveBlock { name: title, lost: vec![crate::io::NO_SOURCE.into()] });
+        return Err(bad("file.save", crate::io::NO_SOURCE));
+    }
     let bytes = match (over, kind) {
-        (Some(src), _) => match crate::io::save_xlsx_over(&src, wb, &path, &author) {
+        (Some(src), _) => match crate::io::save_xlsx_over(&src, wb, &path, &author, cells_only) {
             Ok(b) => b,
             Err((e, lost)) => {
                 if let Some(lost) = lost {
@@ -242,10 +247,15 @@ fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     // The file name goes into a PivotChart's link to its PivotTable. A workbook opened from an
     // .xlsx is saved over that file's own content (see `io::save_xlsx_over`).
     let over = d.source.clone().filter(|src| fmt == "xlsx" && crate::io::source_fits(src, &name));
+    if s.cells_only && over.is_none() {
+        s.save_blocks.push(crate::io::SaveBlock { name: title, lost: vec![crate::io::NO_SOURCE.into()] });
+        return Err(bad("file.saveBytes", crate::io::NO_SOURCE));
+    }
+    let cells_only = s.cells_only;
     let bytes = match over {
         Some(src) => {
             let wb = d.wb.clone();
-            match crate::io::save_xlsx_over(&src, &wb, &name, &author) {
+            match crate::io::save_xlsx_over(&src, &wb, &name, &author, cells_only) {
                 Ok(b) => b,
                 Err((e, lost)) => {
                     if let Some(lost) = lost {

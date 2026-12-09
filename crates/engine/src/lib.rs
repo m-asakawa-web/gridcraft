@@ -557,6 +557,11 @@ pub struct Session {
     /// View-only mode (a host embedding the sheet to show a workbook): only commands that look,
     /// move around or copy run; see [`view_only_allows`].
     pub view_only: bool,
+    /// Cell-values mode (a host that lets people correct a workbook it keeps): besides what
+    /// view-only allows, only entering and clearing cell contents, pasting, filling, undo and
+    /// saving run ([`cells_only_allows`]), and a save must change nothing of the opened file but
+    /// its cells: one that would rebuild the package is stopped and reported instead.
+    pub cells_only: bool,
     /// The macro being debugged, between debugger actions.
     pub macro_debug: Option<macros::debug::Debugger>,
     /// Where the macro recorder started (beside `recorder`, its buffer).
@@ -740,6 +745,9 @@ impl Session {
         let query = !spec.journal && !spec.undoable;
         if self.view_only && !view_only_allows(id, query) {
             return Err(EngineError::Disabled(id.to_string(), VIEW_ONLY.into()));
+        }
+        if self.cells_only && !cells_only_allows(id, query) {
+            return Err(EngineError::Disabled(id.to_string(), CELLS_ONLY.into()));
         }
         // While a macro is being debugged its undo group is open, and its workbook is locked:
         // between steps only the debugger, queries and commands that look around run there
@@ -1215,6 +1223,32 @@ pub fn view_only_allows(id: &str, query: bool) -> bool {
         return false;
     }
     query || id.starts_with("selection.") || OTHERS.contains(&id)
+}
+
+/// Why a command is refused in cell-values mode.
+pub const CELLS_ONLY: &str = "only cell contents can be changed here, so that the file is saved with nothing else in it changed";
+
+/// Whether a command runs in cell-values mode: what view-only allows, and entering, clearing,
+/// pasting, filling and replacing cell contents, undo, redo and saving the workbook.
+pub fn cells_only_allows(id: &str, query: bool) -> bool {
+    const EDITS: &[&str] = &[
+        "cell.set",
+        "cell.toggleCheckbox",
+        "range.setValues",
+        "range.fill",
+        "edit.clearContents",
+        "edit.cut",
+        "edit.paste",
+        "edit.autoFill",
+        "edit.fillDown",
+        "edit.fillRight",
+        "edit.replace",
+        "edit.undo",
+        "edit.redo",
+        "file.save",
+        "file.saveBytes",
+    ];
+    EDITS.contains(&id) || (view_only_allows(id, query) && !id.starts_with("file.save"))
 }
 
 /// Convenience: the active workbook's active sheet.

@@ -37,6 +37,8 @@
 //!   `{ name, substitute, class, provided }` (`substitute`: the table's family for it or null;
 //!   `provided`: `"real"`, `"substitute"` or null); `names` is the ones with nothing provided
 //!   yet. A host that holds only some fonts fetches just those.
+//! - `gridcraft:requestSave` (from the host): `{}`. Saves the active workbook as Ctrl+S does (a
+//!   cell being edited is entered first); the answer is `gridcraft:save` or `gridcraft:saveBlocked`.
 //! - `gridcraft:saveBlocked` (to the host): `{ name, lost }` when a save was stopped because it
 //!   would have lost or changed content of the opened file that the user did not edit (`lost` is
 //!   a list of English sentences). No `gridcraft:save` follows: the host keeps the file it has.
@@ -66,8 +68,8 @@ const APP: &str = "gridcraft";
 /// The largest workbook taken from the host page, refused before it is copied.
 const MAX_OPEN_BYTES: u64 = 512 << 20;
 
-/// The host messages about fonts that [`Bridge::listen_fonts`] hears.
-const FONT_MESSAGES: [&str; 3] = ["addFont", "setFontMap", "clearFonts"];
+/// The host messages that [`Bridge::listen_fonts`] hears: the fonts, and the request to save.
+const FONT_MESSAGES: [&str; 4] = ["addFont", "setFontMap", "clearFonts", "requestSave"];
 
 /// The bytes of a font from a message: an `ArrayBuffer` or a `Uint8Array`, refused before it is
 /// copied when over the limit.
@@ -96,6 +98,8 @@ pub struct Bridge {
     save_target: Rc<SaveTarget>,
     /// Names of the files handed to the host since the last frame.
     saved: Rc<RefCell<Vec<String>>>,
+    /// `gridcraft:requestSave` arrived; the next frame saves as Ctrl+S does.
+    save_requested: Rc<std::cell::Cell<bool>>,
 }
 
 impl Bridge {
@@ -115,7 +119,7 @@ impl Bridge {
             }
             Mode::Page => SaveTarget::Page(canvas.clone()),
         };
-        Some(Self { host: Rc::new(host), save_target: Rc::new(save_target), saved: Rc::default() })
+        Some(Self { host: Rc::new(host), save_target: Rc::new(save_target), saved: Rc::default(), save_requested: Rc::default() })
     }
 
     /// Send saved and exported files to the host instead of downloading them, and hear files
@@ -159,6 +163,11 @@ impl Bridge {
     /// name it was saved as, and the host hears when unsaved changes appear or go away (the
     /// crate does not repeat a state it already reported).
     pub fn sync(&self, app: &mut SheetApp) {
+        if self.save_requested.replace(false) {
+            // As Ctrl+S: a cell being edited is entered first, then the workbook is handed over
+            // with `gridcraft:save`, or `gridcraft:saveBlocked` says why it was not.
+            app.run_or_alert("file.save", serde_json::json!({}));
+        }
         let saved = std::mem::take(&mut *self.saved.borrow_mut());
         sync_saved(&saved, app);
         for block in app.session.take_save_blocks() {
@@ -282,6 +291,10 @@ impl Bridge {
                 .map(|_| ()),
             "clearFonts" => {
                 gridcraft_ui_egui::font_supply::clear_fonts();
+                Ok(())
+            }
+            "requestSave" => {
+                self.save_requested.set(true);
                 Ok(())
             }
             _ => Ok(()),

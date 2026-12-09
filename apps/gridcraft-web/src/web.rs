@@ -73,6 +73,12 @@ pub fn start() {
                     // it can be scrolled, zoomed, switched between sheets, selected and copied from,
                     // and the engine refuses every other command, saving included.
                     app.session.view_only = matches!(query_param("readonly").as_deref(), Some("1" | "true"));
+                    // `?edit=cells`: cell contents only. No ribbon, title bar or File tab either; the
+                    // person enters, clears, pastes and fills cell contents and saves (Ctrl+S, or
+                    // `gridcraft:requestSave` from the host). The save writes the changed cells into
+                    // the opened file and is stopped (`gridcraft:saveBlocked`) when it would change
+                    // anything else.
+                    app.session.cells_only = !app.session.view_only && query_param("edit").as_deref() == Some("cells");
                     // `?chrome=none|notitlebar|nofiletab`: a host that embeds the sheet in its own window and owns the files
                     // can leave the title bar and/or the File tab undrawn (`Chrome`, #1877). An unknown value keeps
                     // everything, as the default does.

@@ -560,10 +560,22 @@ pub struct SaveBlock {
 /// Saves `wb` as `.xlsx` over the file `source` was read from, keeping everything the file held
 /// that was not edited. `Err` carries the message and, when the save was stopped, what it would
 /// have lost.
-pub fn save_xlsx_over(source: &Source, wb: &Workbook, path: &str, author: &str) -> std::result::Result<Vec<u8>, (EngineError, Option<Vec<String>>)> {
+/// With `cells_only`, a save that cannot be made by writing the changed cells into the original
+/// (it would rebuild the package) is stopped as well.
+pub fn save_xlsx_over(
+    source: &Source,
+    wb: &Workbook,
+    path: &str,
+    author: &str,
+    cells_only: bool,
+) -> std::result::Result<Vec<u8>, (EngineError, Option<Vec<String>>)> {
     let write = |w: &Workbook| save_bytes_as(w, path, FileKind::Xlsx).map_err(|e| gridcraft_xlsx::IoError::Format(e.to_string()));
     let stamp = gridcraft_xlsx::SaveStamp { author: author.to_string(), now: gridcraft_xlsx::SaveStamp::now_iso() };
     match gridcraft_xlsx::save_over(&source.bytes, &source.wb, wb, &stamp, &write) {
+        Ok(saved) if cells_only && saved.mode == gridcraft_xlsx::SaveOverMode::Rebuilt => {
+            let lost = vec![format!("{REBUILD_REFUSED} ({})", saved.notes.join("; "))];
+            Err((EngineError::Other(gridcraft_xlsx::SaveOverError::Blocked(lost.clone()).to_string()), Some(lost)))
+        }
         Ok(saved) => Ok(saved.bytes),
         Err(gridcraft_xlsx::SaveOverError::Blocked(lost)) => {
             Err((EngineError::Other(gridcraft_xlsx::SaveOverError::Blocked(lost.clone()).to_string()), Some(lost)))
@@ -571,6 +583,12 @@ pub fn save_xlsx_over(source: &Source, wb: &Workbook, path: &str, author: &str) 
         Err(e) => Err((EngineError::Other(e.to_string()), None)),
     }
 }
+
+/// The reason a cell-values save gives when the change is more than cell contents.
+pub const REBUILD_REFUSED: &str = "only changes to cell contents can be saved into the original file here, and this change is more than that";
+
+/// The reason a cell-values save gives when there is no opened `.xlsx` file to save over.
+pub const NO_SOURCE: &str = "the workbook was not opened from an .xlsx file that can be saved over";
 
 /// Whether saving to `path` as `.xlsx` can be made over `source`: the file is saved in the kind it
 /// was opened as.

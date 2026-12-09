@@ -245,7 +245,9 @@ impl SheetApp {
             self.ribbon_keys(&ctx);
         }
         // View-only: the host shows the workbook, so there is no title bar, File tab or ribbon.
-        let view_only = self.session.view_only;
+        // Cell-values mode (the host keeps the file; only cell contents change) has none either:
+        // its commands would be refused.
+        let view_only = self.session.view_only || self.session.cells_only;
         if view_only {
             self.backstage = None;
         }
